@@ -167,11 +167,15 @@ final class Golden {
         return failure != null && (success == null || !success.isAfter(failure));
     }
 
+    String enrollment() {
+        return deceased ? "deceased" : fields.path("enrollment_status").asText();
+    }
+
     String suppression() {
-        if (deceased) return "deceased";
+        if ("deceased".equals(enrollment())) return "deceased";
         if (optOut) return "opt_out_or_unknown";
         if (!conflicts.isEmpty()) return "conflict";
-        if (!"active".equals(fields.path("enrollment_status").asText())) return "inactive_or_unknown";
+        if (!"active".equals(enrollment())) return "inactive_or_unknown";
         if (wrongDestination()) return "WRONG_NUMBER";
         if (channels.isEmpty()) return "no_channel";
         if (destination().isEmpty()) return "invalid_phone";
@@ -191,7 +195,7 @@ final class Golden {
         result.put("ref", ref.toString());
         result.put("destination_version", destinationVersion == null ? null : destinationVersion.toString());
         result.put("snapshot_date", latest.toString());
-        if (deceased) result.put("enrollment_status", "deceased");
+        result.put("enrollment_status", enrollment());
         result.put("suppressed", suppression() != null);
         result.put("reason", suppression());
         result.put("actionable", actionable());

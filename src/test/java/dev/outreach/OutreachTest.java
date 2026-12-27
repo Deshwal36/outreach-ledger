@@ -605,4 +605,22 @@ class OutreachTest {
         assertThat(lookup("scope-a").path("destination_version").asText().equals(version)).isTrue();
         assertThat(ok("/outcomes",event(member)).get("replay").asBoolean()).isFalse();
     }
+
+    @Test
+    void stickyDeathHasOneEnrollmentValueForLookupSearchAndWorklist() {
+        var start = row("sticky-filter").put("care_manager","Enrollment");
+        members("2026-01-01",start);
+        members("2026-02-01",start.deepCopy().put("enrollment_status","deceased"));
+        members("2026-03-01",start);
+        var current = lookup("sticky-filter");
+        assertThat(current.path("enrollment_status").asText()).isEqualTo("deceased");
+        assertThat(current.path("actionable").asBoolean()).isFalse();
+        var query = mapper.createObjectNode().put("care_manager","Enrollment");
+        query.put("enrollment_status","active");
+        assertThat(ok("/search",query).get("total").asInt()).isZero();
+        assertThat(ok("/worklist",query).get("total").asInt()).isZero();
+        query.put("enrollment_status","deceased");
+        assertThat(ok("/search",query).at("/items/0").equals(current)).isTrue();
+        assertThat(ok("/worklist",query).get("total").asInt()).isZero();
+    }
 }

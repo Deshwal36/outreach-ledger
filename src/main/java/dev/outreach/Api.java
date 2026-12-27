@@ -66,7 +66,7 @@ class Api {
                 .filter(m -> measure == null || m.gaps.contains(measure))
                 .filter(m -> !practice)
                 .filter(m -> risk == null || risk.equals(m.fields.path("risk_level").asText()))
-                .filter(m -> enrollment == null || enrollment.equals(m.fields.path("enrollment_status").asText()))
+                .filter(m -> enrollment == null || enrollment.equals(m.enrollment()))
                 .sorted(Golden.ORDER).toList();
         var items = matches.stream().skip((long)(page-1)*size).limit(size).map(Golden::view).toList();
         return Map.of("items",items,"total",matches.size(),"page",page,"size",size);
