@@ -154,17 +154,23 @@ final class Golden {
     private boolean wrongDestination() {
         String current = destination();
         Instant failure = null;
-        Instant success = null;
+        // Multiple pages may repeat one success with contradictory attribution.
+        // Count that instant only when all its reports agree for this destination.
+        Map<Instant,Boolean> confirmations = new HashMap<>();
         for (Evidence event : evidence) {
             if ("wrong_number".equals(event.result())) {
                 if ((failure == null || event.at().isAfter(failure)) && implicated(event,current)) {
                     failure = event.at();
                 }
-            } else if ((success == null || event.at().isAfter(success)) && confirms(event,current)) {
-                success = event.at();
+            } else {
+                confirmations.merge(event.at(),confirms(event,current),Boolean::logicalAnd);
             }
         }
-        return failure != null && (success == null || !success.isAfter(failure));
+        if (failure == null) return false;
+        for (var confirmation : confirmations.entrySet()) {
+            if (confirmation.getValue() && confirmation.getKey().isAfter(failure)) return false;
+        }
+        return true;
     }
 
     String enrollment() {

@@ -623,4 +623,21 @@ class OutreachTest {
         assertThat(ok("/search",query).at("/items/0").equals(current)).isTrue();
         assertThat(ok("/worklist",query).get("total").asInt()).isZero();
     }
+
+    @Test
+    void inconsistentReportsOfOneSuccessCannotLiftRestriction() {
+        var original = reachable("ambiguous-success");
+        var bad = original.deepCopy().put("last_contact_at","2026-02-01T10:00:00Z")
+                .put("last_contact_outcome","wrong_number");
+        var reached = original.deepCopy().put("last_contact_at","2026-02-02T10:00:00Z")
+                .put("last_contact_outcome","reached");
+        var conflicting = reached.deepCopy().put("phone","2025550180");
+        members("2026-02-04",original);
+        members("2026-02-03",conflicting);
+        members("2026-02-02",reached);
+        members("2026-02-01",bad);
+        assertRestricted("ambiguous-success","WRONG_NUMBER");
+        members("2026-02-05",reached.deepCopy().put("last_contact_at","2026-02-05T10:00:00Z"));
+        assertThat(lookup("ambiguous-success").path("actionable").asBoolean()).isTrue();
+    }
 }
