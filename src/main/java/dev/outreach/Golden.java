@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.*;
 
 final class Golden {
@@ -18,9 +19,9 @@ final class Golden {
     private Instant contact;
     private String outcome;
     private boolean optOut;
-    private Instant wrongNumber;
-    private Instant confirmed;
-    private final NavigableMap<LocalDate,String> phones = new TreeMap<>();
+    private record Evidence(Instant at, String result, String destination) {}
+    private final List<Evidence> evidence = new ArrayList<>();
+    private final NavigableMap<LocalDate,Set<String>> phones = new TreeMap<>();
     private boolean deceased;
 
     enum Channel { phone, sms }
@@ -47,8 +48,7 @@ final class Golden {
             }
         });
         if (data.has("phone")) {
-            String digits = data.get("phone").asText().replaceAll("[^0-9]", "");
-            phones.put(date,digits);
+            phones.computeIfAbsent(date, ignored -> new HashSet<>()).add(normalize(data.get("phone").asText()));
         }
         if (data.has("open_gaps")) {
             gaps.clear();
@@ -64,7 +64,7 @@ final class Golden {
         deceased |= "deceased".equals(data.path("enrollment_status").asText());
         if (data.has("last_contact_at")) {
             recordContact(Instant.parse(data.get("last_contact_at").asText()),
-                    data.get("last_contact_outcome").asText());
+                    data.get("last_contact_outcome").asText(), null);
         }
     }
 
@@ -79,12 +79,9 @@ final class Golden {
         }
     }
 
-    void recordContact(Instant at, String result) {
-        if ("wrong_number".equals(result) && (wrongNumber == null || at.isAfter(wrongNumber))) {
-            wrongNumber = at;
-        }
-        if ("reached".equals(result) && (confirmed == null || at.isAfter(confirmed))) {
-            confirmed = at;
+    void recordContact(Instant at, String result, String destination) {
+        if ("wrong_number".equals(result) || "reached".equals(result)) {
+            evidence.add(new Evidence(at,result,destination));
         }
         if (contact == null || at.isAfter(contact)
                 || (at.equals(contact) && result.compareTo(outcome) > 0)) {
@@ -100,14 +97,41 @@ final class Golden {
         }
     }
 
-    // Both channels use one number. A missed call cannot validate it.
+    private static String normalize(String phone) {
+        if (!phone.matches("[0-9() .-]+")) return "";
+        String digits = phone.replaceAll("[^0-9]", "");
+        return digits.length() == 10 ? digits : "";
+    }
+
+    String destination() {
+        return normalize(fields.path("phone").asText(""));
+    }
+
+    // Use the last known set on the UTC event day. A pre-history failure
+    // implicates the first observed set, but cannot establish ownership.
     private boolean wrongDestination() {
-        if (wrongNumber == null || (confirmed != null && confirmed.isAfter(wrongNumber))) return false;
-        LocalDate day = LocalDate.ofInstant(wrongNumber, java.time.ZoneOffset.UTC);
-        var original = phones.floorEntry(day);
-        if (original == null) original = phones.firstEntry();
-        if (original == null || original.getValue().length() != 10) return true;
-        return !phones.lastKey().isAfter(day) || phones.lastEntry().getValue().equals(original.getValue());
+        String current = destination();
+        Instant failure = null;
+        Instant success = null;
+        for (Evidence event : evidence) {
+            boolean negative = "wrong_number".equals(event.result());
+            if (event.destination() != null) {
+                if (!event.destination().equals(current)) continue;
+            } else {
+                var day = LocalDate.ofInstant(event.at(),ZoneOffset.UTC);
+                var entry = phones.floorEntry(day);
+                if (entry == null && negative) entry = phones.firstEntry();
+                Set<String> candidates = entry == null ? Set.of() : entry.getValue();
+                if (negative) {
+                    if (!candidates.isEmpty() && !candidates.contains("") && !candidates.contains(current)) continue;
+                } else if (!candidates.equals(Set.of(current))) {
+                    continue;
+                }
+            }
+            if (negative && (failure == null || event.at().isAfter(failure))) failure = event.at();
+            if (!negative && (success == null || event.at().isAfter(success))) success = event.at();
+        }
+        return failure != null && (success == null || !success.isAfter(failure));
     }
 
     String suppression() {
@@ -117,10 +141,7 @@ final class Golden {
         if (!"active".equals(fields.path("enrollment_status").asText())) return "inactive_or_unknown";
         if (wrongDestination()) return "WRONG_NUMBER";
         if (channels.isEmpty()) return "no_channel";
-        String phone = fields.path("phone").asText("");
-        if (!phone.matches("[0-9() .-]+") || phone.replaceAll("[^0-9]", "").length() != 10) {
-            return "invalid_phone";
-        }
+        if (destination().isEmpty()) return "invalid_phone";
         return null;
     }
 

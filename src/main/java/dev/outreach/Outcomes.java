@@ -59,9 +59,9 @@ class Outcomes {
             throw new Full();
         }
         Instant recorded = db.queryForObject("""
-            insert into outcome(tenant,retry_key,ref,occurred_at,channel,result)
-            values (?,?,?,?,?,?) returning recorded_at
-            """, (rs,index) -> rs.getTimestamp(1).toInstant(), tenant,retry,ref,at,channel,result);
+            insert into outcome(tenant,retry_key,ref,occurred_at,channel,result,destination)
+            values (?,?,?,?,?,?,?) returning recorded_at
+            """, (rs,index) -> rs.getTimestamp(1).toInstant(), tenant,retry,ref,at,channel,result,member.destination());
         return new Receipt(retry, recorded, false);
     }
 }

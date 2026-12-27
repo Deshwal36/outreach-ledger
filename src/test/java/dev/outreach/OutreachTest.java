@@ -359,4 +359,71 @@ class OutreachTest {
         assertRestricted("demo-1","opt_out_or_unknown");
         assertThat(ok("/demo/lookup",only).get("suppressed").asBoolean()).isFalse();
     }
+
+    @Test
+    void failedNumbersRemainIndependentAfterTwoCorrections() {
+        var a = reachable("switch");
+        var b = a.deepCopy().put("phone","2025550180");
+        members("2026-01-01",a);
+        var failureA = event(lookup("switch")).put("outcome","wrong_number");
+        var receipt = ok("/outcomes",failureA);
+        members("2026-03-03",b);
+        var failureB = event(lookup("switch")).put("outcome","wrong_number")
+                .put("occurred_at","2026-03-04T12:00:00Z");
+        ok("/outcomes",failureB);
+        members("2026-03-05",a.deepCopy().put("phone","202-555-0101"));
+        assertRestricted("switch","WRONG_NUMBER");
+        members("2026-01-01",a);
+        members("2026-03-03",b);
+        assertRestricted("switch","WRONG_NUMBER");
+        assertThat(ok("/outcomes",failureA).get("recordedAt")).isEqualTo(receipt.get("recordedAt"));
+        var verified = a.deepCopy().put("last_contact_at","2026-03-06T12:00:00Z")
+                .put("last_contact_outcome","reached");
+        members("2026-03-06",verified);
+        assertThat(lookup("switch").get("actionable").asBoolean()).isTrue();
+        members("2026-03-07",b);
+        assertRestricted("switch","WRONG_NUMBER");
+    }
+
+    @Test
+    void disputedDayCannotValidateEitherCandidateOrLoseItsFailures() {
+        var a = reachable("disputed");
+        var b = a.deepCopy().put("phone","2025550120");
+        var bad = a.deepCopy().put("last_contact_at","2026-02-01T12:00:00Z")
+                .put("last_contact_outcome","wrong_number");
+        var reached = b.deepCopy().put("last_contact_at","2026-02-01T13:00:00Z")
+                .put("last_contact_outcome","reached");
+        members("2026-02-01",bad,reached);
+        assertRestricted("disputed","conflict");
+        members("2026-02-02",b);
+        assertRestricted("disputed","WRONG_NUMBER");
+        members("2026-02-03",a);
+        members("2026-02-01",reached,bad);
+        assertRestricted("disputed","WRONG_NUMBER");
+        members("2026-02-04",a.deepCopy().put("last_contact_at","2026-02-04T11:30:00Z")
+                .put("last_contact_outcome","reached"));
+        assertThat(lookup("disputed").path("actionable").asBoolean()).isTrue();
+        members("2026-02-05",b);
+        assertRestricted("disputed","WRONG_NUMBER");
+    }
+
+    @Test
+    void latePhoneHistoryCannotReassignLocalFailureOrOverrideAnotherVeto() {
+        var a = reachable("bound");
+        var b = a.deepCopy().put("phone","2025550190");
+        members("2026-01-01",a);
+        var failure = event(lookup("bound")).put("outcome","wrong_number");
+        ok("/outcomes",failure);
+        members("2026-02-01",b);
+        members("2026-03-03",a);
+        assertRestricted("bound","WRONG_NUMBER");
+        var denied = b.deepCopy();
+        denied.withObject("/contact_prefs").put("do_not_contact",true);
+        members("2026-03-04",denied);
+        assertRestricted("bound","opt_out_or_unknown");
+        members("2026-03-05",b.deepCopy().put("enrollment_status","deceased"));
+        members("2026-03-06",b);
+        assertRestricted("bound","deceased");
+        assertThat(ok("/outcomes",failure).path("replay").asBoolean()).isTrue();
+    }
 }

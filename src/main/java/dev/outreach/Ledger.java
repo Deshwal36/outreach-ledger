@@ -55,14 +55,14 @@ class Ledger {
             if (member != null) member.close(rs.getString("code"), rs.getObject("service_day", LocalDate.class));
         }, args);
         db.query("""
-                select source_id,occurred_at,result
+                select source_id,occurred_at,result,destination
                 from outcome join member using(tenant,ref)
                 where tenant=?
                 """ + filter,
                 (RowCallbackHandler) rs -> {
             Golden member = members.get(rs.getString("source_id"));
             if (member != null) member.recordContact(rs.getTimestamp("occurred_at").toInstant(),
-                    rs.getString("result"));
+                    rs.getString("result"),rs.getString("destination"));
         }, args);
         return new ArrayList<>(members.values());
     }
