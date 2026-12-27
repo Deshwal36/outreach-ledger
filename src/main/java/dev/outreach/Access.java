@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 
@@ -52,12 +53,27 @@ class Access extends OncePerRequestFilter {
                 response.setStatus(429);
                 return;
             }
-            if (request.getContentLengthLong() < 0 || request.getContentLengthLong() > 4096) {
+            byte[] body = request.getInputStream().readNBytes(4097);
+            if (body.length > 4096) {
                 response.setStatus(413);
                 return;
             }
             request.setAttribute("tenant","demo");
-            chain.doFilter(request,response);
+            chain.doFilter(new HttpServletRequestWrapper(request) {
+                @Override
+                public ServletInputStream getInputStream() {
+                    var input = new ByteArrayInputStream(body);
+                    return new ServletInputStream() {
+                        public int read() { return input.read(); }
+                        public int read(byte[] bytes, int off, int len) { return input.read(bytes,off,len); }
+                        public boolean isFinished() { return input.available() == 0; }
+                        public boolean isReady() { return true; }
+                        public void setReadListener(ReadListener listener) {
+                            throw new UnsupportedOperationException();
+                        }
+                    };
+                }
+            },response);
             return;
         }
         String supplied = request.getHeader("X-API-Key");

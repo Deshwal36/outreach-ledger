@@ -82,7 +82,7 @@ class ExportReader {
         } else {
             require(!row.hasNonNull("last_contact_outcome"));
         }
-        require(data.toString().length() <= 1600);
+        require(data.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 1600);
         db.update("insert into member(tenant,source_id) values (?,?) on conflict do nothing", tenant, id);
         return db.update("insert into snapshot values (?,?,?,?::jsonb) on conflict do nothing",
                 tenant, id, baseline, data.toString());
@@ -103,7 +103,7 @@ class ExportReader {
     private static String value(JsonNode node) {
         require(node.isTextual());
         String s = node.textValue().strip();
-        require(!s.isEmpty() && s.length() <= 128 && s.chars().noneMatch(Character::isISOControl));
+        require(!s.isEmpty() && s.length() <= 128 && s.indexOf(0) < 0 && s.chars().noneMatch(Character::isISOControl));
         return s;
     }
 

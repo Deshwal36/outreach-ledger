@@ -21,3 +21,10 @@ Hosted replay (3860f63): successive uploads of both pages and claims yielded
 pass inserted zero. Codex added deterministic serving, outcome retries, tenant
 gating and a generated sandbox. Local smoke checked lookup boundaries, six
 North candidates, identical retry receipts and HTTP 409 on key reuse.
+
+The first Testcontainers run failed a request validation assertion. The demo
+gate rejected chunked HTTP before JSON validation. Codex bounded the actual
+body at 4096 bytes including chunked input and added oversize coverage.
+Eight HTTP/PostgreSQL tests passed with Maven verify. Concurrent inserts,
+channel restrictions, closure boundaries, enrollment, access, order, paging
+and retry races have executable examples in OutreachTest.

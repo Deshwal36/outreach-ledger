@@ -1,0 +1,242 @@
+package dev.outreach;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.http.*;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.stream.IntStream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "API_KEY=test-only")
+@Testcontainers
+class OutreachTest {
+    @Container
+    static final PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine");
+
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.username", postgres::getUsername);
+        registry.add("spring.datasource.password", postgres::getPassword);
+    }
+
+    @Autowired TestRestTemplate http;
+    @Autowired ObjectMapper mapper;
+    @Autowired JdbcTemplate db;
+
+    ObjectNode row(String id) {
+        var node = mapper.createObjectNode().put("member_id",id).put("care_manager","Test")
+                .put("enrollment_status","active").put("risk_level","High").put("phone","2025550101");
+        node.putObject("contact_prefs").put("phone",true).put("sms",false).put("do_not_contact",false);
+        node.putArray("open_gaps").add("A").add("B");
+        return node;
+    }
+
+    ResponseEntity<JsonNode> post(String path, JsonNode body, boolean keyed) {
+        var headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        if (keyed) headers.set("X-API-Key","test-only");
+        return http.postForEntity(path,new HttpEntity<>(body,headers),JsonNode.class);
+    }
+
+    JsonNode ok(String path, JsonNode body) {
+        var response = post(path,body,!path.startsWith("/demo/"));
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        return response.getBody();
+    }
+
+    JsonNode members(String day, JsonNode... entries) {
+        var page = mapper.createObjectNode().put("snapshot_date",day);
+        var data = page.putArray("data");
+        for (var entry : entries) data.add(entry);
+        return ok("/imports/members", page);
+    }
+
+    JsonNode lookup(String id) {
+        return ok("/lookup",mapper.createObjectNode().put("member_id",id));
+    }
+
+    @Test
+    void concurrentReplayIsolatesInvalidRowsAndSameDayDisputes() {
+        var one = row("one");
+        var copy = one.deepCopy().put("first_name","Alternate");
+        copy.withObject("/contact_prefs").put("do_not_contact",true);
+        var invalid = row("bad").put("last_contact_at","unreadable");
+        var jobs = IntStream.range(0,4).mapToObj(i -> CompletableFuture.supplyAsync(
+                () -> members("2026-03-01",one,invalid,one,copy))).toList();
+        int added = 0;
+        for (var job : jobs) {
+            var report = job.join();
+            assertThat(report.path("rejected").asInt()).isOne();
+            added += report.path("inserted").asInt();
+        }
+        assertThat(added).isEqualTo(2);
+        assertThat(lookup("one").path("suppressed").asBoolean()).isTrue();
+        assertThat(post("/lookup",invalid,true).getStatusCode().value()).isEqualTo(404);
+        members("2026-02-01",one);
+        assertThat(lookup("one").path("suppressed").asBoolean()).isTrue();
+        members("2026-03-02",one);
+        assertThat(lookup("one").path("actionable").asBoolean()).isTrue();
+        assertThat(lookup("one").has("first_name")).isTrue();
+    }
+
+    @Test
+    void serviceDateAndYearControlClosureInEitherFeedOrder() {
+        var export = mapper.createObjectNode();
+        var rows = export.putArray("data");
+        for (String day : List.of("2026-02-01","2026-02-02","2026-02-03","2027-01-01","2026-02-04")) {
+            rows.addObject().put("member_id","late").put("service_date",day).put("received_date","2027-02-01")
+                    .put("code",day.equals("2026-02-04") ? "A" : "B")
+                    .put("note",day.equals("2026-02-03") ? "informational" : "closes_gap");
+        }
+        assertThat(ok("/imports/claims",export).get("inserted").asInt()).isEqualTo(5);
+        members("2026-02-02",row("late"));
+        assertThat(lookup("late").get("open_gaps").toString()).isEqualTo("[\"B\"]");
+        assertThat(ok("/imports/claims",export).get("inserted").asInt()).isZero();
+        members("2026-01-01",row("late"));
+        assertThat(lookup("late").get("open_gaps").size()).isOne();
+        rows.removeAll();
+        rows.addObject().put("member_id","late").put("code","B").put("note","closes_gap")
+                .put("service_date","2026-02-05").put("received_date","2026-03-01");
+        ok("/imports/claims",export);
+        assertThat(lookup("late").get("open_gaps").isEmpty()).isTrue();
+        assertThat(lookup("late").get("actionable").asBoolean()).isFalse();
+    }
+
+    @Test
+    void missingConsentEnrollmentAndChannelRules() {
+        var unknown = row("unknown");
+        unknown.remove("contact_prefs");
+        var restricted = row("restricted");
+        restricted.withObject("/contact_prefs").remove("do_not_contact");
+        var sms = row("sms-only");
+        sms.withObject("/contact_prefs").put("phone",false).put("sms",true);
+        members("2026-01-01",unknown,restricted,sms,row("dead").put("enrollment_status","deceased"),
+                row("pending").put("enrollment_status","pending"),row("empty").put("phone",""));
+        for (String id : List.of("dead","pending","unknown","restricted","empty")) {
+            assertThat(lookup(id).get("suppressed").asBoolean()).isTrue();
+        }
+        members("2026-02-01",row("dead"));
+        assertThat(lookup("dead").get("suppressed").asBoolean()).isTrue();
+        var member = lookup("sms-only");
+        assertThat(member.get("allowed_channels").toString()).isEqualTo("[\"sms\"]");
+        assertThat(post("/outcomes",event(member),true).getStatusCode().value()).isEqualTo(409);
+    }
+
+    ObjectNode event(JsonNode member) {
+        return mapper.createObjectNode().put("ref",member.path("ref").asText())
+                .put("request_id",UUID.randomUUID().toString()).put("channel","phone")
+                .put("occurred_at","2026-03-02T12:00:00Z").put("outcome","reached");
+    }
+
+    @Test
+    void concurrentRetriesAndOldSnapshotsPreserveNewestEvent() {
+        var original = row("history").put("last_contact_at","2026-01-02T00:00:00Z")
+                .put("last_contact_outcome","voicemail");
+        members("2026-02-01",original);
+        var event = event(lookup("history"));
+        var jobs = IntStream.range(0,5).mapToObj(i -> CompletableFuture.supplyAsync(
+                () -> ok("/outcomes",event))).toList();
+        assertThat(jobs.stream().map(CompletableFuture::join).filter(r -> !r.get("replay").asBoolean()).count())
+                .isOne();
+        assertThat(post("/outcomes",event.deepCopy().put("outcome","no_answer"),true)
+                .getStatusCode().value()).isEqualTo(409);
+        ok("/outcomes",event(lookup("history")).put("occurred_at","2026-02-03T01:00:00Z")
+                .put("outcome","voicemail"));
+        members("2026-02-01",original);
+        assertThat(lookup("history").get("last_contact_outcome").asText()).isEqualTo("reached");
+        assertThat(db.queryForObject("select count(*) from outcome where tenant='exports'",Integer.class))
+                .isEqualTo(2);
+    }
+
+    @Test
+    void routeScopeAndStableFilteredPagination() {
+        var query = mapper.createObjectNode().put("care_manager","North").put("size",1);
+        assertThat(post("/search",query,false).getStatusCode().value()).isEqualTo(401);
+        assertThat(post("/demo/imports/members",query,false).getStatusCode().value()).isEqualTo(401);
+        assertThat(post("/demo/worklist",mapper.createObjectNode(),false).getStatusCode().value()).isEqualTo(400);
+        var first = ok("/demo/worklist",query);
+        assertThat(first.get("total").asInt()).isEqualTo(6);
+        assertThat(first).isEqualTo(ok("/demo/worklist",query));
+        assertThat(first.get("items")).isNotEqualTo(ok("/demo/worklist",query.put("page",2)).get("items"));
+        assertThat(ok("/demo/search",query.put("measure","B")).get("total").asInt()).isEqualTo(2);
+        members("2026-01-01",row("demo-8"));
+        assertThat(lookup("demo-8").get("suppressed").asBoolean()).isFalse();
+        var demo = ok("/demo/lookup",mapper.createObjectNode().put("member_id","demo-8"));
+        assertThat(demo.get("suppressed").asBoolean()).isTrue();
+        assertThat(post("/demo/outcomes",event(lookup("demo-8")),false).getStatusCode().value()).isEqualTo(404);
+        assertThat(post("/demo/outcomes",event(demo),false).getStatusCode().value()).isEqualTo(409);
+        for (String path : List.of("/ready","/health","/status","/")) {
+            assertThat(http.getForEntity(path,String.class).getStatusCode().value()).isEqualTo(200);
+        }
+    }
+
+    @Test
+    void consentAndChronologyAreIndependentOfArrivalOrder() {
+        var phoneOnly = row("safety");
+        var smsOnly = phoneOnly.deepCopy();
+        smsOnly.withObject("/contact_prefs").put("phone",false).put("sms",true);
+        members("2026-01-01",phoneOnly,smsOnly);
+        assertThat(lookup("safety").path("allowed_channels").isEmpty()).isTrue();
+        var newer = row("safety");
+        newer.remove("phone");
+        newer.remove("open_gaps");
+        members("2026-02-01",newer);
+        assertThat(lookup("safety").path("open_gaps").size()).isEqualTo(2);
+        var noConsent = row("safety");
+        noConsent.remove("contact_prefs");
+        members("2026-03-01",noConsent);
+        members("2026-02-01",phoneOnly);
+        assertThat(lookup("safety").path("actionable").asBoolean()).isFalse();
+        assertThat(post("/outcomes",event(lookup("safety")),true).getStatusCode().value()).isEqualTo(409);
+    }
+
+    @Test
+    void invalidAndOversizeRequestsStayPrivate() {
+        var privateBody = mapper.createObjectNode().put("member_id","opaque-test-marker");
+        assertThat(post("/demo/search",privateBody.put("field","x".repeat(4100)),false)
+                .getStatusCode().value()).isEqualTo(413);
+        var denied = post("/lookup",privateBody,false);
+        assertThat(denied.getStatusCode().value()).isEqualTo(401);
+        var bad = post("/demo/search",privateBody.removeAll().put("invalid","opaque-test-marker"),false);
+        assertThat(bad.getStatusCode().value()).isEqualTo(400);
+        assertThat(bad.getBody().toString()).doesNotContain("opaque-test-marker");
+        assertThat(post("/demo/search?debug=1",mapper.createObjectNode(),false).getStatusCode().value())
+                .isEqualTo(400);
+        assertThat(post("/demo/search",mapper.createObjectNode().put("size",101),false).getStatusCode().value())
+                .isEqualTo(400);
+    }
+
+    @Test
+    void prioritizesRiskThenGapsThenOldestContactThenIdentity() {
+        var recent = row("rank-a").put("care_manager","Rank").put("last_contact_at","2026-01-02T00:00:00Z")
+                .put("last_contact_outcome","voicemail");
+        var older = recent.deepCopy().put("member_id","rank-b").put("last_contact_at","2026-01-01T00:00:00Z");
+        var never = row("rank-c").put("care_manager","Rank");
+        var fewer = never.deepCopy().put("member_id","rank-d");
+        fewer.putArray("open_gaps").add("B");
+        var low = never.deepCopy().put("member_id","rank-e").put("risk_level","Low");
+        var tied = never.deepCopy().put("member_id","rank-f");
+        members("2026-01-04",tied,low,fewer,never,older,recent);
+        var query = mapper.createObjectNode().put("care_manager","Rank");
+        var items = ok("/worklist",query).get("items");
+        var keys = new ArrayList<String>();
+        items.forEach(item -> keys.add(item.path("member_id").asText()));
+        assertThat(keys).containsExactly("rank-c","rank-f","rank-b","rank-a","rank-d","rank-e");
+        assertThat(ok("/worklist",query.put("practice","unknown")).get("total").asInt()).isZero();
+    }
+}
