@@ -42,6 +42,13 @@ class Ledger {
             }
         }, args);
         db.query("""
+                select source_id,as_of,restriction from rejected_restriction where tenant=?
+                """ + filter, (RowCallbackHandler) rs -> {
+            var member = members.get(rs.getString("source_id"));
+            if (member != null) member.restrict(rs.getObject("as_of",LocalDate.class),
+                    rs.getString("restriction"));
+        }, args);
+        db.query("""
                 select source_id,code,service_day from claim where tenant=? and note='closes_gap'
                 """ + filter, (RowCallbackHandler) rs -> {
             Golden member = members.get(rs.getString("source_id"));

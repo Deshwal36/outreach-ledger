@@ -281,4 +281,82 @@ class OutreachTest {
         members("2026-03-01",bad);
         assertThat(lookup("evidence").get("actionable").asBoolean()).isTrue();
     }
+
+    private ObjectNode reachable(String id) {
+        var member = row(id).put("care_manager","Safety");
+        member.withObject("/contact_prefs").put("sms",true);
+        return member;
+    }
+
+    private void assertRestricted(String id, String reason) {
+        var member = lookup(id);
+        assertThat(member.path("reason").asText()).isEqualTo(reason);
+        assertThat(member.path("suppressed").asBoolean()).isTrue();
+        assertThat(member.get("allowed_channels").size()).isZero();
+        assertThat(member.path("open_gaps").size()).isEqualTo(2);
+        for (String channel : List.of("phone","sms")) {
+            assertThat(post("/outcomes",event(member).put("channel",channel),true)
+                    .getStatusCode().value()).isEqualTo(409);
+        }
+        var query = mapper.createObjectNode().put("care_manager","Safety").put("size",100);
+        boolean found = false;
+        for (var item : ok("/worklist",query).get("items")) {
+            found |= id.equals(item.path("member_id").asText());
+        }
+        assertThat(found).isFalse();
+    }
+
+    @Test
+    void malformedRestrictionsSurviveReplayAndCannotApplyOrdinaryFields() {
+        var opted = reachable("restricted-update");
+        var dead = reachable("death-update");
+        members("2026-01-01",opted,dead);
+        var before = lookup("restricted-update");
+        var unsafe = opted.deepCopy().put("last_contact_at","bad").put("first_name","Invalid");
+        unsafe.withObject("/contact_prefs").put("do_not_contact",true);
+        unsafe.putArray("open_gaps");
+        var death = dead.deepCopy().put("enrollment_status","deceased").put("last_contact_at","bad");
+        var sibling = row("valid-sibling");
+        for (int pass = 0; pass < 2; pass++) {
+            var report = members("2026-02-01",unsafe,death,sibling);
+            assertThat(report.path("rejected").asInt()).isEqualTo(2);
+            assertThat(report.path("inserted").asInt()).isEqualTo(1-pass);
+            members("2026-01-15",dead,opted);
+            members("2026-02-01",opted,dead);
+            assertRestricted("restricted-update","opt_out_or_unknown");
+            assertRestricted("death-update","deceased");
+        }
+        assertThat(lookup("valid-sibling").path("actionable").asBoolean()).isTrue();
+        var after = lookup("restricted-update");
+        assertThat(after.has("first_name")).isFalse();
+        assertThat(after.get("ref").equals(before.get("ref"))).isTrue();
+        assertThat(after.at("/contact_prefs/do_not_contact").asBoolean()).isTrue();
+        members("2026-02-02",opted,dead);
+        assertThat(lookup("restricted-update").path("actionable").asBoolean()).isTrue();
+        assertRestricted("death-update","deceased");
+    }
+
+    @Test
+    void restrictionsNeedExactIdentityAndSurviveArrivalBeforeMembership() {
+        var unsafe = reachable("early").put("last_contact_at","bad");
+        unsafe.withObject("/contact_prefs").put("do_not_contact",true);
+        members("2026-02-01",unsafe);
+        members("2026-01-01",reachable("early"),reachable("exact"),reachable("alpha"));
+        assertRestricted("early","opt_out_or_unknown");
+        var ambiguous = unsafe.deepCopy().put("member_id"," exact ");
+        var malformed = unsafe.deepCopy().put("member_id",123);
+        assertThat(members("2026-02-01",ambiguous,malformed).path("rejected").asInt()).isEqualTo(2);
+        assertThat(lookup("exact").get("actionable").asBoolean()).isTrue();
+        var badChannel = reachable("alpha").put("last_contact_at","bad");
+        badChannel.withObject("/contact_prefs").put("sms",false);
+        members("2026-02-01",badChannel);
+        assertThat(lookup("alpha").path("allowed_channels").toString()).isEqualTo("[\"phone\"]");
+        members("2026-03-01",reachable("alpha"));
+        assertThat(lookup("alpha").path("allowed_channels").size()).isEqualTo(2);
+        var only = unsafe.deepCopy().put("member_id","demo-1");
+        members("2026-01-01",reachable("demo-1"));
+        members("2026-02-01",only);
+        assertRestricted("demo-1","opt_out_or_unknown");
+        assertThat(ok("/demo/lookup",only).get("suppressed").asBoolean()).isFalse();
+    }
 }

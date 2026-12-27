@@ -68,6 +68,17 @@ final class Golden {
         }
     }
 
+    // Run after valid snapshots. Only a strictly newer complete permission
+    // can release a denial. Death stays sticky even after a newer active page.
+    void restrict(LocalDate day, String restriction) {
+        if ("deceased".equals(restriction)) {
+            deceased = true;
+        } else if (!day.isBefore(latest)) {
+            if ("opt_out".equals(restriction)) optOut = true;
+            else channels.remove(Channel.valueOf(restriction));
+        }
+    }
+
     void recordContact(Instant at, String result) {
         if ("wrong_number".equals(result) && (wrongNumber == null || at.isAfter(wrongNumber))) {
             wrongNumber = at;

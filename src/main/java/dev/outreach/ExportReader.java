@@ -35,9 +35,11 @@ class ExportReader {
         for (JsonNode row : rows) {
             try {
                 String id = required(row, "member_id");
+                require(id.equals(row.get("member_id").textValue()));
                 added += members ? snapshot(tenant, id, baseline, row) : claim(tenant, id, row);
             } catch (IllegalArgumentException invalid) {
                 rejected++;
+                if (members) retainRestrictions(tenant, baseline, row);
             }
         }
         db.update("""
@@ -46,6 +48,31 @@ class ExportReader {
                 rejected=excluded.rejected
             """, tenant, rejected);
         return new Report(rows.size(), added, rejected);
+    }
+
+    // Invalid rows cannot grant permission or change demographics. Only explicit
+    // denials survive, under exactly the same identity and page transaction.
+    private void retainRestrictions(String tenant, LocalDate day, JsonNode row) {
+        String id;
+        try {
+            id = required(row,"member_id");
+            require(id.equals(row.get("member_id").textValue()));
+        } catch (IllegalArgumentException ambiguous) {
+            return;
+        }
+        var prefs = row.path("contact_prefs");
+        var restrictions = new TreeSet<String>();
+        if ("deceased".equals(row.path("enrollment_status").asText().strip())) restrictions.add("deceased");
+        if (prefs.path("do_not_contact").isBoolean() && prefs.get("do_not_contact").booleanValue()) {
+            restrictions.add("opt_out");
+        }
+        for (String key : new String[]{"phone","sms"}) {
+            if (prefs.path(key).isBoolean() && !prefs.get(key).booleanValue()) restrictions.add(key);
+        }
+        for (String kind : restrictions) {
+            db.update("insert into rejected_restriction values (?,?,?,?) on conflict do nothing",
+                    tenant,id,day,kind);
+        }
     }
 
     private int snapshot(String tenant, String id, LocalDate baseline, JsonNode row) {
@@ -69,6 +96,9 @@ class ExportReader {
         for (String key : new String[]{"phone","sms","do_not_contact"}) {
             consent.put(key, prefs.path(key).isBoolean()
                     ? prefs.path(key).booleanValue() : key.equals("do_not_contact"));
+        }
+        if (!prefs.path("phone").isBoolean() || !prefs.path("sms").isBoolean()) {
+            consent.put("do_not_contact",true);
         }
         if (row.hasNonNull("open_gaps")) {
             require(row.get("open_gaps").isArray() && row.get("open_gaps").size() <= 32);
