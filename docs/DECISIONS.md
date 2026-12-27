@@ -28,3 +28,20 @@ body at 4096 bytes including chunked input and added oversize coverage.
 Eight HTTP/PostgreSQL tests passed with Maven verify. Concurrent inserts,
 channel restrictions, closure boundaries, enrollment, access, order, paging
 and retry races have executable examples in OutreachTest.
+
+Shivam challenged the initial 90-person eligibility result after the wrong-number
+distribution was surfaced. Conservative engineering assumption: phone and SMS
+share one destination. Keep consent and gaps intact. Block both channels after
+wrong_number until later reached evidence or a different valid ten-digit phone
+on a strictly later UTC snapshot day. Normalize punctuation, retain restrictions
+on ties and re-evaluate from dated evidence on replay. A missed call cannot
+restore contactability. There is no external number-verification service.
+
+Codex added chronology and correction regressions. The first run exposed an
+outcome-count assertion spanning two independent test members. Scoping the
+count to the intended reference retained the two-event assertion. All ten
+PostgreSQL HTTP tests then passed.
+
+Shivam reports rejecting a public demo credential during his access review:
+anyone could reuse it. He defined the publication permissions, isolation and
+private handoff. This is preliminary disclosure evidence pending personal review.

@@ -18,6 +18,9 @@ final class Golden {
     private Instant contact;
     private String outcome;
     private boolean optOut;
+    private Instant wrongNumber;
+    private Instant confirmed;
+    private final NavigableMap<LocalDate,String> phones = new TreeMap<>();
     private boolean deceased;
 
     enum Channel { phone, sms }
@@ -43,6 +46,10 @@ final class Golden {
                 fields.set(key, entry.getValue());
             }
         });
+        if (data.has("phone")) {
+            String digits = data.get("phone").asText().replaceAll("[^0-9]", "");
+            phones.put(date,digits);
+        }
         if (data.has("open_gaps")) {
             gaps.clear();
             data.get("open_gaps").forEach(gap -> gaps.add(gap.asText()));
@@ -62,6 +69,12 @@ final class Golden {
     }
 
     void recordContact(Instant at, String result) {
+        if ("wrong_number".equals(result) && (wrongNumber == null || at.isAfter(wrongNumber))) {
+            wrongNumber = at;
+        }
+        if ("reached".equals(result) && (confirmed == null || at.isAfter(confirmed))) {
+            confirmed = at;
+        }
         if (contact == null || at.isAfter(contact)
                 || (at.equals(contact) && result.compareTo(outcome) > 0)) {
             contact = at;
@@ -76,11 +89,22 @@ final class Golden {
         }
     }
 
+    // Both channels use one number. A missed call cannot validate it.
+    private boolean wrongDestination() {
+        if (wrongNumber == null || (confirmed != null && confirmed.isAfter(wrongNumber))) return false;
+        LocalDate day = LocalDate.ofInstant(wrongNumber, java.time.ZoneOffset.UTC);
+        var original = phones.floorEntry(day);
+        if (original == null) original = phones.firstEntry();
+        if (original == null || original.getValue().length() != 10) return true;
+        return !phones.lastKey().isAfter(day) || phones.lastEntry().getValue().equals(original.getValue());
+    }
+
     String suppression() {
         if (deceased) return "deceased";
         if (optOut) return "opt_out_or_unknown";
         if (!conflicts.isEmpty()) return "conflict";
         if (!"active".equals(fields.path("enrollment_status").asText())) return "inactive_or_unknown";
+        if (wrongDestination()) return "WRONG_NUMBER";
         if (channels.isEmpty()) return "no_channel";
         String phone = fields.path("phone").asText("");
         if (!phone.matches("[0-9() .-]+") || phone.replaceAll("[^0-9]", "").length() != 10) {
@@ -109,6 +133,9 @@ final class Golden {
         result.put("last_contact_outcome", outcome);
         var open = result.putArray("open_gaps");
         gaps.forEach(open::add);
+        var prefs = result.putObject("contact_prefs");
+        prefs.put("do_not_contact",optOut);
+        for (var channel : Channel.values()) prefs.put(channel.name(),channels.contains(channel));
         var allowed = result.putArray("allowed_channels");
         if (suppression() == null) channels.forEach(c -> allowed.add(c.name()));
         var provenance = result.putObject("field_dates");

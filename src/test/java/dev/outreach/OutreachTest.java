@@ -159,7 +159,8 @@ class OutreachTest {
                 .put("outcome","voicemail"));
         members("2026-02-01",original);
         assertThat(lookup("history").get("last_contact_outcome").asText()).isEqualTo("reached");
-        assertThat(db.queryForObject("select count(*) from outcome where tenant='exports'",Integer.class))
+        assertThat(db.queryForObject("select count(*) from outcome where tenant='exports' and ref=?::uuid",
+                Integer.class,event.get("ref").asText()))
                 .isEqualTo(2);
     }
 
@@ -238,5 +239,46 @@ class OutreachTest {
         items.forEach(item -> keys.add(item.path("member_id").asText()));
         assertThat(keys).containsExactly("rank-c","rank-f","rank-b","rank-a","rank-d","rank-e");
         assertThat(ok("/worklist",query.put("practice","unknown")).get("total").asInt()).isZero();
+    }
+
+    @Test
+    void wrongNumberRestrictsBothChannelsUntilCorrectionAndSurvivesReplay() {
+        var initial = row("repair");
+        initial.withObject("/contact_prefs").put("sms",true);
+        members("2026-01-01",initial);
+        var fail = event(lookup("repair")).put("outcome","wrong_number");
+        ok("/outcomes",fail);
+        var blocked = lookup("repair");
+        assertThat(blocked.path("reason").asText()).isEqualTo("WRONG_NUMBER");
+        assertThat(blocked.get("allowed_channels").size()).isZero();
+        assertThat(blocked.get("contact_prefs")).isEqualTo(initial.get("contact_prefs"));
+        assertThat(blocked.get("open_gaps").size()).isEqualTo(2);
+        assertThat(ok("/outcomes",fail).get("replay").asBoolean()).isTrue();
+        assertThat(post("/outcomes",event(blocked).put("channel","sms"),true).getStatusCode().value())
+                .isEqualTo(409);
+        members("2026-03-03",initial.deepCopy().put("phone","(202) 555-0101"));
+        members("2026-01-01",initial);
+        assertThat(lookup("repair").path("suppressed").asBoolean()).isTrue();
+        var fixed = initial.deepCopy().put("phone","2025550150");
+        members("2026-03-04",fixed);
+        assertThat(lookup("repair").get("allowed_channels").size()).isEqualTo(2);
+        members("2026-03-05",initial);
+        assertThat(lookup("repair").path("suppressed").asBoolean()).isTrue();
+    }
+
+    @Test
+    void newerConfirmationClearsWrongNumberButNoAnswerDoesNot() {
+        var bad = row("evidence").put("last_contact_at","2026-03-01T12:00:00Z")
+                .put("last_contact_outcome","wrong_number");
+        var missed = bad.deepCopy().put("last_contact_at","2026-03-02T12:00:00Z")
+                .put("last_contact_outcome","no_answer");
+        members("2026-03-02",missed);
+        members("2026-03-01",bad);
+        assertThat(lookup("evidence").get("reason").asText()).isEqualTo("WRONG_NUMBER");
+        var reached = bad.deepCopy().put("last_contact_at","2026-03-03T12:00:00Z")
+                .put("last_contact_outcome","reached");
+        members("2026-03-03",reached);
+        members("2026-03-01",bad);
+        assertThat(lookup("evidence").get("actionable").asBoolean()).isTrue();
     }
 }
