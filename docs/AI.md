@@ -1,3 +1,9 @@
 # Stage 2 AI disclosure
 
-I used OpenAI Codex for export analysis, Java and SQL implementation, integration tests, deployment, API checks and documentation. I set the publication and deployment permissions, established security boundaries, evaluated reviewer access and chose an isolated generated demo alongside a privately keyed export tenant. During access review I rejected a suggestion to publish a working demo key in the README. Anyone reading the repository could reuse it, defeating access control and violating my credential restriction. I also chose to block both shared-number channels after a wrong-number outcome while retaining consent and clinical gaps. Codex executed the verification reported here.
+I used OpenAI Codex with high reasoning effort across separate implementation, adversarial review and verification sessions. ChatGPT and Muse supported architectural decisions, competing recommendations, risk identification and review constraints.
+
+Independent review identified two outreach safety defects and broken README commands, which Codex corrected with regression coverage.
+
+I established security boundaries, authorised deployment operations, selected isolated demo and private assessment access, and approved conservative contactability rules. I rejected an AI recommendation to publish a working API key in the public README because public availability would defeat its access-control purpose.
+
+I personally verified repository boundaries, commit history, local and remote revision consistency, published filenames, public HTTPS accessibility, health, readiness, ingestion counts and documentation limits. I prioritized correctness, privacy and reproducibility over optional features and cosmetic refactoring.
