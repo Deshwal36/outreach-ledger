@@ -1,0 +1,110 @@
+# Outreach Ledger
+
+[Public service](https://api-production-e1fbd16d.up.railway.app) · [Import totals](https://api-production-e1fbd16d.up.railway.app/status) · [Architecture](docs/ARCHITECTURE.md) · [Decision record](docs/DECISIONS.md) · [AI use](docs/AI.md)
+
+The service reconciles two member pages, recent claims and contact events into a member view and a ranked outreach list. All records are synthetic. The landing page shows aggregate export counts and the latest batch timestamp.
+
+## Review in two minutes
+
+Use a terminal with curl, jq and uuidgen. The public demo contains 12 generated records. It shares the reconciliation and outcome logic with the export tenant. Public changes are visible to other demo users. Use generated data only.
+
+```sh
+BASE=https://api-production-e1fbd16d.up.railway.app
+demo() {
+  curl -fsS "$BASE/demo/$1" -H 'Content-Type: application/json' --data-binary @-
+}
+echo '{}' | demo search | jq .total
+echo '{"member_id":"demo-8"}' | demo lookup | jq '{suppressed,reason,allowed_channels}'
+echo '{"care_manager":"North","measure":"B","page":1,"size":5}' | demo worklist | jq .total
+```
+
+Try an idempotent write. Both requests reuse the same body. The receipt keeps its original storage time and the second response has `replay=true`. The command selects an eligible generated member and logs a synthetic call. It sends no messages.
+
+```sh
+payload=$(echo '{"care_manager":"North"}' | demo worklist |
+  jq -ce --arg id "$(uuidgen)" '{ref:.items[0].ref, request_id:$id, channel:"phone", outcome:"voicemail", occurred_at:"2026-02-01T12:00:00Z"}')
+echo "$payload" | demo outcomes
+echo "$payload" | demo outcomes
+```
+
+## Access and imports
+
+Public GET routes are `/`, `/status`, `/health` (liveness) and `/ready` (readiness including PostgreSQL).
+The four public POST routes under `/demo` always select the demo tenant. They share 120 requests per process per minute, a 4 KiB body limit and 500 stored events per demo tenant. Exhaustion can limit public testing. A fresh local database starts with fresh fixtures.
+
+For the assessment exports omit `/demo` and send `X-API-Key` over HTTPS. The server maps the configured key to one tenant. A missing server key disables private access. The reviewer key allows both ingestion and outcome changes. Obtain it privately from the submitter if permitted. Never include it in a URL or public answer. Keep member details in JSON bodies. Avoid shell tracing, verbose HTTP and response logging.
+
+Each POST takes one unmodified JSON export. The private tenant is already populated on Railway. To reproduce locally or replay with permission, set BASE, DATA (the private dataset directory) and API_KEY in your shell. Feed the header via stdin to keep the key out of process arguments.
+
+```sh
+private_post() {
+  printf 'X-API-Key: %s\\n' "$API_KEY" |
+    curl -fsS -H @- -H 'Content-Type: application/json' "$BASE/$1" --data-binary "@$2"
+}
+private_post imports/members "$DATA/members_page_1.json"
+private_post imports/members "$DATA/members_page_2.json"
+private_post imports/claims "$DATA/recent_claims.json"
+curl -fsS "$BASE/status"
+```
+
+Check `processed`, `inserted` and `rejected` per file. A row failing validation is counted and skipped. Bad envelopes fail with 400. A database failure rolls back that file. Replaying advances the batch clock and leaves business counts stable. Page absence never deletes a member. Files stay outside Git and the container.
+
+## JSON API
+
+POST with `Content-Type: application/json`. Examples use the public prefix. Use the identical bodies on the keyed paths.
+
+| Operation | Body and behavior |
+| --- | --- |
+| `/lookup` | `{"member_id":"demo-1"}`. Returns the merged member with opaque ref, field dates, conflicts, contact preferences, effective channels, suppression reason and open gaps. Suppressed members remain visible. |
+| `/search` | `{}` includes suppressed records. Optional exact filters are `care_manager`, `measure` (open code), `risk_level`, `enrollment_status` and `practice`. Practice returns zero because the source omits it. |
+| `/worklist` | Same filters, requires `care_manager`. Only actionable members. Both lists accept one-based `page` and `size` (default 25, max 100) and return items, total, page and size. |
+| `/outcomes` | Use a returned UUID `ref`, a client-generated UUID `request_id`, `channel` (phone or sms), `outcome` (reached, voicemail, no_answer, wrong_number) and `occurred_at` with UTC offset, up to microseconds, through now. Response includes the independent server recording time. |
+
+400 indicates invalid input, 401 failed authentication, 404 an unknown reference in that tenant, 409 a denied channel or conflicting retry, 413 an oversized demo body and 429 a demo limit. The API accepts filters in bodies only. Reuse the same request UUID and event fields on transport retries. A different UUID represents a distinct attempt.
+
+## Reproduce locally
+
+Java 17, Docker and a POSIX shell. Run from the repository root. Testcontainers starts PostgreSQL 16 for integration tests. The application uses Flyway on startup. The example database uses a loopback port and a generated password. Keep the same shell for subsequent commands.
+
+```sh
+./mvnw -B -ntp verify
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+export API_KEY="$(openssl rand -hex 32)"
+docker run -d --name ledger-db -e POSTGRES_PASSWORD -p 127.0.0.1:55432:5432 -v outreach-db:/var/lib/postgresql/data postgres:16-alpine
+docker exec ledger-db pg_isready -U postgres
+export SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:55432/postgres
+export SPRING_DATASOURCE_USERNAME=postgres
+export SPRING_DATASOURCE_PASSWORD="$POSTGRES_PASSWORD"
+export BASE=http://127.0.0.1:8080
+java -jar target/outreach.jar
+```
+
+Wait for PostgreSQL to accept connections before starting Java. For Docker instead of the host JVM, use the same database on a private Docker network.
+
+```sh
+docker build -t outreach .
+docker network create ledger-net
+docker network connect ledger-net ledger-db
+docker run --network ledger-net -p 127.0.0.1:8080:8080 -e API_KEY -e SPRING_DATASOURCE_USERNAME -e SPRING_DATASOURCE_PASSWORD \\
+  -e SPRING_DATASOURCE_URL=jdbc:postgresql://ledger-db:5432/postgres outreach
+```
+
+On Railway, deploy the Dockerfile with a PostgreSQL service via its internal host. Supply the three datasource variables above using service references, API_KEY as a private environment variable and PORT matching the public target (8080 here). Check readiness before importing. Pushes to GitHub and Railway uploads are separate operations.
+
+## Acceptance evidence and assumptions
+
+* Pages of 100 and 12 contain 112 unique vendor IDs, six managers and 178 gaps. All eight claims match different members. Four closure annotations resolve three CBP and one GSD gaps. Four informational records have no effect. Replay should show **112 members, 8 claims, 174 open gaps, 30 suppressed and 81 actionable**. One contactable member has no gaps.
+* Enrollment counts are 102 active, seven pending and three deceased. Nine opt out, seven despite a positive channel flag. Seventeen contact pairs are null. Four phones are unusable including a blank and a placeholder. Thirty groups share a normalized phone value and a name pair repeats. There are no duplicate vendor identities, no conflicting versions in these pages and no practice or crosswalk. Match strictly by tenant and vendor ID.
+* Gate on active enrollment, explicit global permission, individual channel permission and a usable ten-digit number. Pending, deceased, opt-outs, missing authority and conflicting fields cannot enter outreach. Deceased is sticky. Nine otherwise eligible records have a wrong number. Both channels share the number. Preserve preferences and gaps while returning `WRONG_NUMBER` until a later successful contact or a validated change of digits on a later snapshot day. This is a conservative operational assumption.
+* Prioritize descending risk (Very High, High, Moderate, Low, unknown), then more gaps, then never contacted or oldest actual contact, then stable source ID. A worklist needs an open gap. Recording an outcome updates history and ranking. There is no arbitrary cooldown.
+* Snapshot day is the best available baseline. Present non-null ordinary fields supersede older values. Missing preferences fail closed. Reconcile exact measure codes marked `closes_gap` using strictly later service dates in the same calendar year. All other claims remain evidence. See [decisions](docs/DECISIONS.md) for conflict, time and scaling limitations.
+
+## Scope
+
+This assessment uses small synthetic batches and a shared public sandbox. The service computes lists in memory, serializes tenant writes and exposes aggregate status. It has no real outreach delivery, live vendor polling, production identity federation, multi-vendor linkage, reversal feed, remediation console, worklist UI, production queue or durable rejected-payload store. It makes no production throughput or healthcare-compliance claim.
+
+## Verification
+
+Run `./mvnw -B -ntp verify` for the ten PostgreSQL HTTP tests. The private files are optional for this suite. The hosted check used the supplied files, compared both search pages with an independent calculation, checked all six manager lists, tested unauthorized and cross-tenant requests, and replayed a generated outcome after a Railway redeploy. The same receipt and occurrence time survived. See [the build record](docs/DECISIONS.md) for the earlier eligibility counts and fixes.
+
+[Written response](docs/SUBMISSION.md) · [Architecture note](docs/ARCHITECTURE.md) · [Stage 2 AI disclosure](docs/AI.md)

@@ -1,0 +1,3 @@
+# Stage 2 AI disclosure
+
+I used OpenAI Codex for export analysis, Java and SQL implementation, integration tests, deployment, API checks and documentation. I set the publication and deployment permissions, established security boundaries, evaluated reviewer access and chose an isolated generated demo alongside a privately keyed export tenant. During access review I rejected a suggestion to publish a working demo key in the README. Anyone reading the repository could reuse it, defeating access control and violating my credential restriction. I also chose to block both shared-number channels after a wrong-number outcome while retaining consent and clinical gaps. Codex executed the verification reported here.
