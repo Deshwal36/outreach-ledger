@@ -89,6 +89,10 @@ final class Golden {
         return null;
     }
 
+    boolean permits(String channel) {
+        return suppression() == null && channels.contains(Channel.valueOf(channel));
+    }
+
     boolean actionable() {
         return suppression() == null && !gaps.isEmpty();
     }

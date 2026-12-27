@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Outreach ledger · Import status</title>
+<style>
+body{background:#f4f7f6;color:#163933;font:17px/1.5 system-ui;margin:8vh auto;padding:0 6%;max-width:950px}
+header,nav{display:flex;gap:1em;flex-wrap:wrap;align-items:center}
+header{justify-content:space-between;border-bottom:1px solid #c3d4cf;padding-bottom:1em}
+a{color:#006856;text-underline-offset:.2em}
+h1{font:normal clamp(2.2rem,6vw,4rem) Georgia;margin:.8em 0 .3em}
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:1px;background:#c3d4cf;border:1px solid #c3d4cf}
+dl div{background:white;padding:1rem}
+dd{font-size:2rem;margin:0;font-variant-numeric:tabular-nums}
+code,pre{background:#e2eeea;padding:.25em}
+pre{padding:1em;overflow:auto}
+small{color:#506962}
+</style>
+<header><strong>Outreach ledger</strong><nav><a href="/health">Health</a><a href="/ready">Readiness</a><a href="/status">Status JSON</a><a href="https://github.com/Deshwal36/outreach-ledger">Repository</a></nav></header>
+<main>
+<h1>Import status</h1>
+<small>Assessment tenant · Synthetic exports</small>
+<dl id="counts"></dl>
+<p id="latest">Loading totals…</p>
+<h2>Try the public API</h2>
+<p>The demo uses a separate set of generated records. To see eligible outreach for the North team, run this command in a terminal.</p>
+<pre id="sample"></pre>
+<p>Use <code>POST /demo/search</code> with <code>{}</code> to browse all demo records. The repository includes lookup and contact examples.</p>
+</main>
+<script>
+document.querySelector('#sample').textContent =
+  `curl -s '${location.origin}/demo/worklist' -H 'Content-Type: application/json' -d '{"care_manager":"North"}'`
+const latest = document.querySelector('#latest')
+fetch('/status').then(r => {
+  if (!r.ok) throw Error()
+  return r.json()
+}).then(data => {
+  for (const [key,label] of Object.entries({members:'Members',claims:'Claims',openGaps:'Open gaps',suppressed:'Suppressed',actionable:'Actionable'})) {
+    const cell = document.createElement('div')
+    for (const [tag,value] of [['dt',label],['dd',data[key]]]) {
+      const item = document.createElement(tag)
+      item.textContent = value
+      cell.append(item)
+    }
+    document.querySelector('#counts').append(cell)
+  }
+  const last = data.lastIngest
+  latest.textContent = last.completed_at ? 'Last import · ' + new Date(last.completed_at).toUTCString() + ' · ' + last.rejected + ' rejected in this batch' : 'Awaiting first import'
+}).catch(() => latest.textContent = 'Status unavailable. Check readiness.')
+</script>
+</html>

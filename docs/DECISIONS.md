@@ -15,3 +15,9 @@ local PostgreSQL pass rejected a blank phone. After retaining it as unreachable,
 all 112 lookups succeeded and replay added zero rows. Railway readiness returned
 UP after pinning PORT to the domain target. Shivam chose public generated demo
 access plus a separately keyed export tenant and private reviewer handoff.
+
+Hosted replay (3860f63): successive uploads of both pages and claims yielded
+112 members, 8 claims, 174 open gaps, 21 suppressed, 90 actionable. Second
+pass inserted zero. Codex added deterministic serving, outcome retries, tenant
+gating and a generated sandbox. Local smoke checked lookup boundaries, six
+North candidates, identical retry receipts and HTTP 409 on key reuse.

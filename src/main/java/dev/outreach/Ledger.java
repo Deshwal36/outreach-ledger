@@ -47,6 +47,16 @@ class Ledger {
             Golden member = members.get(rs.getString("source_id"));
             if (member != null) member.close(rs.getString("code"), rs.getObject("service_day", LocalDate.class));
         }, args);
+        db.query("""
+                select distinct on (ref) source_id,occurred_at,result
+                from outcome join member using(tenant,ref)
+                where tenant=?
+                """ + filter + " order by ref,occurred_at desc,result collate \"C\" desc",
+                (RowCallbackHandler) rs -> {
+            Golden member = members.get(rs.getString("source_id"));
+            if (member != null) member.recordContact(rs.getTimestamp("occurred_at").toInstant(),
+                    rs.getString("result"));
+        }, args);
         return new ArrayList<>(members.values());
     }
 
