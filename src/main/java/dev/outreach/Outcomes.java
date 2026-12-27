@@ -24,6 +24,7 @@ class Outcomes {
     }
 
     record Receipt(UUID requestId, Instant recordedAt, boolean replay) {}
+    static class Stale extends RuntimeException {}
     static class Conflict extends RuntimeException {}
     static class Full extends RuntimeException {}
 
@@ -41,27 +42,37 @@ class Outcomes {
         require(at.getYear() > 0 && at.getYear() <= 9999);
 
         db.queryForList("select pg_advisory_xact_lock(hashtext(?))", tenant);
+        // Legacy receipts used a tokenless request. For newer requests the
+        // captured version is part of the retry identity, even after a move.
+        String version = body.has("destination_version") ? body.path("destination_version").textValue() : null;
         var existing = db.query("""
-            select recorded_at, (ref=? and occurred_at=? and channel=? and result=?) as same
+            select recorded_at,destination_version, (ref=? and occurred_at=? and channel=? and result=?) as same
             from outcome where tenant=? and retry_key=?
             """, (rs,index) -> {
-            if (!rs.getBoolean("same")) throw new Conflict();
+            String original = rs.getString("destination_version");
+            if (!rs.getBoolean("same") || (original == null
+                    ? body.has("destination_version") : !original.equals(version))) throw new Conflict();
             return new Receipt(retry,rs.getTimestamp("recorded_at").toInstant(),true);
         }, ref,at,channel,result,tenant,retry);
         if (!existing.isEmpty()) return existing.get(0);
 
+        require(version != null && !version.isBlank());
         String source = db.queryForList("select source_id from member where tenant=? and ref=?",
                 String.class,tenant,ref).stream().findFirst().orElseThrow(Api.Missing::new);
         Golden member = ledger.read(tenant,source).get(0);
+        if (member.destinationVersion() == null || !member.destinationVersion().toString().equals(version)) {
+            throw new Stale();
+        }
         if (!member.permits(channel)) throw new Conflict();
         if ("demo".equals(tenant) && db.queryForObject(
                 "select count(*) from outcome where tenant=?",Integer.class,tenant) >= 500) {
             throw new Full();
         }
         Instant recorded = db.queryForObject("""
-            insert into outcome(tenant,retry_key,ref,occurred_at,channel,result,destination)
-            values (?,?,?,?,?,?,?) returning recorded_at
-            """, (rs,index) -> rs.getTimestamp(1).toInstant(), tenant,retry,ref,at,channel,result,member.destination());
+            insert into outcome(tenant,retry_key,ref,occurred_at,channel,result,destination,destination_version)
+            values (?,?,?,?,?,?,?,?) returning recorded_at
+            """, (rs,index) -> rs.getTimestamp(1).toInstant(), tenant,retry,ref,at,channel,result,
+                member.destination(),member.destinationVersion());
         return new Receipt(retry, recorded, false);
     }
 }

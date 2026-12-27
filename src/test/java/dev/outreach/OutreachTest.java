@@ -139,6 +139,7 @@ class OutreachTest {
 
     ObjectNode event(JsonNode member) {
         return mapper.createObjectNode().put("ref",member.path("ref").asText())
+                .put("destination_version",member.path("destination_version").asText())
                 .put("request_id",UUID.randomUUID().toString()).put("channel","phone")
                 .put("occurred_at","2026-03-02T12:00:00Z").put("outcome","reached");
     }
@@ -532,5 +533,76 @@ class OutreachTest {
             members("2026-01-18",corrected);
             assertRestricted(id,"deceased");
         }
+    }
+    @Test
+    void staleClientMustNotFailReplacementEvenAfterReturningToOriginalDigits() {
+        var a = reachable("stale-device");
+        var b = a.deepCopy().put("phone","2025550179");
+        members("2026-01-01",a);
+        var captured = event(lookup("stale-device")).put("outcome","wrong_number");
+        members("2026-02-01",b);
+        assertThat(post("/outcomes",captured,true).getStatusCode().value()).isEqualTo(409);
+        assertThat(lookup("stale-device").path("actionable").asBoolean()).isTrue();
+        members("2026-03-01",a);
+        assertThat(post("/outcomes",captured,true).getStatusCode().value()).isEqualTo(409);
+        assertThat(lookup("stale-device").path("actionable").asBoolean()).isTrue();
+        assertThat(db.queryForObject("select count(*) from outcome where retry_key=?::uuid",
+                Integer.class,captured.get("request_id").asText())).isZero();
+    }
+
+    @Test
+    void committedReceiptWinsOverReplacementButChangedRetryIsDenied() {
+        var a = reachable("before-import").put("care_manager","Capture");
+        members("2026-01-01",a);
+        var original = lookup("before-import");
+        var version = original.path("destination_version").asText();
+        assertThat(UUID.fromString(version).version()).isEqualTo(4);
+        for (String route : List.of("/search","/worklist")) {
+            var list = ok(route,mapper.createObjectNode().put("care_manager","Capture"));
+            assertThat(list.at("/items/0/destination_version").asText()).isEqualTo(version);
+        }
+        var attempt = event(original).put("outcome","wrong_number");
+        var receipt = ok("/outcomes",attempt);
+        members("2026-03-03",a.deepCopy().put("phone","2025550170"));
+        var next = lookup("before-import");
+        assertThat(next.path("actionable").asBoolean()).isTrue();
+        var fresh = next.get("destination_version").asText();
+        assertThat(fresh.equals(version)).isFalse();
+        var replay = ok("/outcomes",attempt);
+        assertThat(replay.path("replay").asBoolean()).isTrue();
+        assertThat(receipt.get("recordedAt").equals(replay.get("recordedAt"))).isTrue();
+        var conflict = post("/outcomes",attempt.deepCopy().put("destination_version",fresh),true);
+        assertThat(conflict.getStatusCode().value()).isEqualTo(409);
+        assertThat(conflict.getBody().toString().contains(version)).isFalse();
+        var stripped = attempt.deepCopy();
+        stripped.remove("destination_version");
+        assertThat(post("/outcomes",stripped,true).getStatusCode().value()).isEqualTo(409);
+        members("2026-03-04",a);
+        assertRestricted("before-import","WRONG_NUMBER");
+    }
+
+    @Test
+    void destinationTokenRequiresMatchingTenantMemberAndSnapshot() {
+        var a = reachable("scope-a");
+        members("2026-01-01",a,reachable("scope-b"));
+        var member = lookup("scope-a");
+        String version = member.path("destination_version").asText();
+        var missing = event(member);
+        missing.remove("destination_version");
+        assertThat(post("/outcomes",missing,true).getStatusCode().value()).isEqualTo(400);
+        var demo = ok("/demo/lookup",mapper.createObjectNode().put("member_id","demo-1"));
+        for (JsonNode other : List.of(lookup("scope-b"),demo)) {
+            var swapped = event(member).put("destination_version",other.get("destination_version").asText());
+            assertThat(post("/outcomes",swapped,true).getStatusCode().value()).isEqualTo(409);
+        }
+        assertThat(post("/demo/outcomes",event(demo).put("destination_version",version),false)
+                .getStatusCode().value()).isEqualTo(409);
+        var sparse = a.deepCopy();
+        sparse.remove("phone");
+        members("2026-02-01",sparse);
+        members("2025-12-01",a.deepCopy().put("phone","2025550156"));
+        members("2026-01-01",a);
+        assertThat(lookup("scope-a").path("destination_version").asText().equals(version)).isTrue();
+        assertThat(ok("/outcomes",event(member)).get("replay").asBoolean()).isFalse();
     }
 }

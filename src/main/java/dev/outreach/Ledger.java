@@ -28,7 +28,7 @@ class Ledger {
         String filter = id == null ? "" : " and source_id=?";
         Object[] args = id == null ? new Object[]{tenant} : new Object[]{tenant,id};
         db.query("""
-                select source_id,ref,as_of,payload from snapshot join member using(tenant,source_id)
+                select source_id,ref,as_of,payload,destination_version from snapshot join member using(tenant,source_id)
                 where tenant=?
                 """ + filter + " order by source_id,as_of,payload", (RowCallbackHandler) rs -> {
             String source = rs.getString("source_id");
@@ -36,7 +36,8 @@ class Ledger {
             Golden member = members.computeIfAbsent(source,
                     key -> new Golden(ref, mapper.createObjectNode().put("member_id",key)));
             try {
-                member.apply(rs.getObject("as_of", LocalDate.class), mapper.readTree(rs.getString("payload")));
+                member.apply(rs.getObject("as_of", LocalDate.class), mapper.readTree(rs.getString("payload")),
+                        rs.getObject("destination_version",UUID.class));
             } catch (JsonProcessingException corrupt) {
                 throw new IllegalStateException();
             }

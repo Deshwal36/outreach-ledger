@@ -16,6 +16,7 @@ final class Golden {
     final Set<String> gaps = new TreeSet<>();
     private final EnumSet<Channel> channels = EnumSet.noneOf(Channel.class);
     private LocalDate latest;
+    private UUID destinationVersion;
     private Instant contact;
     private String outcome;
     private boolean optOut;
@@ -34,7 +35,7 @@ final class Golden {
     }
 
     // Caller orders evidence by date, then by PostgreSQL JSONB value.
-    void apply(LocalDate date, JsonNode data) {
+    void apply(LocalDate date, JsonNode data, UUID version) {
         boolean newDay = !date.equals(latest);
         latest = date;
         data.fields().forEachRemaining(entry -> {
@@ -50,6 +51,7 @@ final class Golden {
             }
         });
         if (data.has("phone")) {
+            destinationVersion = version;
             phones.computeIfAbsent(date, ignored -> new HashSet<>()).add(normalize(data.get("phone").asText()));
         }
         if (data.has("open_gaps")) {
@@ -107,6 +109,10 @@ final class Golden {
         if (!phone.matches("[0-9() .-]+")) return "";
         String digits = phone.replaceAll("[^0-9]", "");
         return digits.length() == 10 ? digits : "";
+    }
+
+    UUID destinationVersion() {
+        return destinationVersion;
     }
 
     String destination() {
@@ -183,6 +189,7 @@ final class Golden {
     ObjectNode view() {
         ObjectNode result = fields.deepCopy();
         result.put("ref", ref.toString());
+        result.put("destination_version", destinationVersion == null ? null : destinationVersion.toString());
         result.put("snapshot_date", latest.toString());
         if (deceased) result.put("enrollment_status", "deceased");
         result.put("suppressed", suppression() != null);

@@ -84,6 +84,12 @@ class Api {
         return outcomes.submit(tenant,body);
     }
 
+    @ExceptionHandler(Outcomes.Stale.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    Map<String,String> stale() {
+        return Map.of("error","stale_destination");
+    }
+
     @ExceptionHandler(Outcomes.Conflict.class)
     @ResponseStatus(HttpStatus.CONFLICT)
     Map<String,String> conflict() {
