@@ -426,4 +426,72 @@ class OutreachTest {
         assertRestricted("bound","deceased");
         assertThat(ok("/outcomes",failure).path("replay").asBoolean()).isTrue();
     }
+
+    private Map<String,Object> businessState() {
+        Map<String,Object> state = new LinkedHashMap<>();
+        var page = mapper.createObjectNode().put("size",100);
+        state.put("members",ok("/search",page));
+        state.put("ordered",ok("/worklist",page.put("care_manager","Replay")));
+        var counts = http.getForObject("/status",ObjectNode.class);
+        counts.remove("lastIngest");
+        state.put("counts",counts);
+        // Compare all persisted evidence, including tenant-scoped UUIDs, source
+        // provenance, destination bindings and the original server receipt.
+        for (String table : List.of("member","snapshot","claim","outcome","rejected_restriction")) {
+            state.put(table, db.queryForList("select to_jsonb(t)::text from "+table+
+                    " t where tenant='exports' order by to_jsonb(t)",String.class));
+        }
+        return state;
+    }
+
+    @Test
+    void identicalAndShuffledReplayPreserveEntireBusinessState() {
+        var a = row("repeat-a").put("care_manager","Replay");
+        var b = row("repeat-b").put("care_manager","Replay");
+        var c = row("repeat-c").put("care_manager","Replay");
+        var change = a.deepCopy().put("risk_level","Low");
+        change.remove("phone");
+        var bad = c.deepCopy().put("last_contact_at","invalid");
+        bad.withObject("/contact_prefs").put("do_not_contact",true);
+        var claims = mapper.createObjectNode();
+        var data = claims.putArray("data");
+        var close = data.addObject().put("member_id","repeat-a").put("service_date","2026-02-02")
+                .put("received_date","2026-03-10").put("code","B").put("note","closes_gap");
+        var info = close.deepCopy().put("member_id","repeat-b").put("note","informational");
+        data.add(info);
+        members("2026-01-01",a,b,c);
+        members("2026-02-01",change,bad);
+        ok("/imports/claims",claims);
+        var attempt = event(lookup("repeat-b"));
+        var original = ok("/outcomes",attempt);
+        var canonical = businessState();
+        for (boolean shuffled : List.of(false,true)) {
+            if (shuffled) {
+                claims.putArray("data").add(info).add(close);
+                ok("/imports/claims",claims);
+                members("2026-02-01",bad,change);
+                members("2026-01-01",c,b,a);
+            } else {
+                members("2026-01-01",a,b,c);
+                members("2026-02-01",change,bad);
+                ok("/imports/claims",claims);
+            }
+            var retry = ok("/outcomes",attempt);
+            assertThat(retry.path("replay").asBoolean()).isTrue();
+            assertThat(retry.get("recordedAt").equals(original.get("recordedAt"))).isTrue();
+            var after = businessState();
+            for (String section : canonical.keySet()) {
+                assertThat(canonical.get(section).equals(after.get(section))).as(section).isTrue();
+            }
+        }
+    }
+
+    @Test
+    void invalidFilterCannotHideBehindEmptyResults() {
+        for (String field : List.of("practice","enrollment_status","risk_level")) {
+            var filter = mapper.createObjectNode().put("care_manager","unassigned").put(field,123);
+            assertThat(post("/search",filter,true).getStatusCode().value()).isEqualTo(400);
+            assertThat(post("/worklist",filter,true).getStatusCode().value()).isEqualTo(400);
+        }
+    }
 }

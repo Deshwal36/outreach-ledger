@@ -54,21 +54,22 @@ class Api {
         boolean work = operation.equals("worklist");
         String manager = work || body.has("care_manager") ? required(body,"care_manager") : null;
         String measure = body.has("measure") ? required(body,"measure") : null;
+        String risk = body.has("risk_level") ? required(body,"risk_level") : null;
+        String enrollment = body.has("enrollment_status") ? required(body,"enrollment_status") : null;
+        boolean practice = body.has("practice");
+        if (practice) required(body,"practice");
         int page = number(body,"page",1,1000000);
         int size = number(body,"size",25,100);
         var matches = ledger.read(tenant,null).stream()
                 .filter(m -> !work || m.actionable())
                 .filter(m -> manager == null || manager.equals(m.fields.path("care_manager").asText()))
                 .filter(m -> measure == null || m.gaps.contains(measure))
-                .filter(m -> !body.has("practice"))
-                .filter(m -> matches(body,m,"risk_level") && matches(body,m,"enrollment_status"))
+                .filter(m -> !practice)
+                .filter(m -> risk == null || risk.equals(m.fields.path("risk_level").asText()))
+                .filter(m -> enrollment == null || enrollment.equals(m.fields.path("enrollment_status").asText()))
                 .sorted(Golden.ORDER).toList();
         var items = matches.stream().skip((long)(page-1)*size).limit(size).map(Golden::view).toList();
         return Map.of("items",items,"total",matches.size(),"page",page,"size",size);
-    }
-
-    private static boolean matches(JsonNode body, Golden member, String key) {
-        return !body.has(key) || required(body,key).equals(member.fields.path(key).asText());
     }
 
     private static int number(JsonNode body, String key, int fallback, int max) {
