@@ -152,16 +152,10 @@ reliably import historical attempts on previous numbers. A denied write receives
 409. Preserve that evidence upstream for controlled reconciliation. The endpoint
 does not authorize a call.
 
-Imported and pre-migration attempts lack a destination. Infer candidates from
-the latest known phone set on or before the UTC occurrence date. A failure
-before the first snapshot implicates the first observed set. A disputed day
-implicates every candidate. Unknown or invalid evidence can conservatively block
-outreach. Ambiguous successes cannot restore access. A strictly later reached
-event attributed to the same digits can clear a failure. Phone and SMS share
-one contactability decision. Evidence is scoped to the tenant and member,
-including when different members share a number. Late source data can refine
-inferences. Digit syntax alone never establishes ownership. Consent, death
-and enrollment remain independent restrictions.
+The second independent review found that backfilled histories could move a
+failure away from the reporting phone. It also identified stale client views
+during concurrent imports. The next section describes the corrected attribution
+and submission contract.
 
 ### Regression evidence
 
@@ -180,3 +174,70 @@ queries and outcome retry succeeded. The Docker health check reported healthy
 and readiness returned UP. Reversing the feeds and rows preserved both search
 pages, all six ordered manager lists and business counts. The service retained
 112 members, eight claims, 174 of 178 initial gaps, 30 suppressed and 81 actionable.
+
+## Stage 2 focused re-review
+
+The independent reviewer confirmed the malformed-row and shell fixes, reproduced
+the late-page and stale-client failures, and supplied reproduction steps. Shivam
+prioritized the two safety paths and a small enrollment fix. Codex reproduced
+both failures on the frozen implementation, updated code and examples, and ran
+PostgreSQL, Docker, replay and deployment checks.
+
+### Reported and inferred destinations
+
+Keep each imported contact occurrence and its reporting day. Derive the evidence
+from dated snapshots on every read. The reporting page's number remains a
+candidate even when an older page arrives later. Include the latest observations
+on or before the UTC event day, all intervening observations and all alternatives
+on a disputed day. The reporting day uses the effective number when a sparse row
+omits it. Unknown digits can implicate every destination. This is conservative
+inference. Historical observations cannot prove who answered.
+
+An imported success needs one consistent normalized number from the event-day
+baseline through reporting. Missing prior evidence, a disputed day, contradictory
+reports of the same success or a change across that interval prevents confirmation.
+Success must be strictly later than the latest applicable failure. Phone and SMS
+share the decision. Opt-out, death, active enrollment, channel grants and open
+gaps are evaluated independently. A legacy local failure lacking a destination
+and a reporting page blocks conservatively across destinations. An unbound legacy
+success cannot clear it. Locally bound failures continue to follow their digits.
+
+### Concurrency and upgrade
+
+Flyway V5 assigns each existing and new snapshot a random UUID. The destination
+version follows the winning phone field through sparse merges. Effective phone
+observations rotate the token, including a return to old digits and a new page
+restating the same digits. Exact replay cannot replace an existing observation.
+The server resolves the tenant and member before comparing this random UUID.
+Its value is independent of the underlying digits.
+
+After obtaining the existing tenant transaction lock, compare the request against
+its original receipt first. A matching retry survives later imports. A changed
+version or payload under the same key conflicts. NULL on a historical receipt
+represents its original tokenless contract. New submissions require the captured
+version. Compare it with the current observation before checking permission and
+writing both the version and normalized destination. The lock orders the write
+against imports. Import first means a stale write fails without an insert.
+Outcome first means the evidence stays attached to the original number. A stale
+historical attempt requires upstream reconciliation. Fetching the new version
+cannot establish the destination actually used.
+
+Search, lookup and eligibility now use one effective enrollment state. A later
+active page cannot hide a prior death from a deceased filter.
+
+### Verification for the next independent review
+
+Maven verify passed 24 tests without skips on PostgreSQL 16. A fresh container
+was migrated to V2 and populated with a member and unbound failed attempt. The
+test retained those rows through V4, added a destination-bound receipt, then
+started the real application to migrate through V5. Both member UUIDs and both
+original receipts survived. Changed retries failed, stale versions were refused
+and a fresh, correctly scoped event succeeded. No deployed migration was edited.
+
+Regression coverage includes both page orders on separate identities, replay,
+disputed evidence, all channel checks, A → B → A, cross-scope attempts and
+canonical replay of ledger contents and ordered results. The final Docker image
+passed its health check. Local imports and reversed replay reconciled 112
+members, eight claims, 174 gaps, 30 suppressed and 81 actionable. Both updated
+demo requests shared the original receipt. Private evaluator access still
+requires an approved confidential handoff. Generated fixtures are public.

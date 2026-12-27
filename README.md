@@ -18,11 +18,11 @@ echo '{"member_id":"demo-8"}' | demo lookup | jq '{suppressed,reason,allowed_cha
 echo '{"care_manager":"North","measure":"B","page":1,"size":5}' | demo worklist | jq .total
 ```
 
-Try an idempotent write. Both requests reuse the same body. The receipt keeps its original storage time and the second response has `replay=true`. The command selects an eligible generated member and logs a synthetic call. It sends no messages.
+Try an idempotent write. Both requests reuse the same body. The receipt keeps its original storage time and the second response has `replay=true`. Capture the version before an attempt. This example selects an eligible generated member and records a synthetic call. It sends no messages.
 
 ```sh
 payload=$(echo '{"care_manager":"North"}' | demo worklist |
-  jq -ce --arg id "$(uuidgen)" '{ref:.items[0].ref, request_id:$id, channel:"phone", outcome:"voicemail", occurred_at:"2026-02-01T12:00:00Z"}')
+  jq -ce --arg id "$(uuidgen)" '{ref:.items[0].ref, destination_version:.items[0].destination_version, request_id:$id, channel:"phone", outcome:"voicemail", occurred_at:"2026-02-01T12:00:00Z"}')
 echo "$payload" | demo outcomes
 echo "$payload" | demo outcomes
 ```
@@ -55,18 +55,22 @@ POST with `Content-Type: application/json`. Examples use the public prefix. Use 
 
 | Operation | Body and behavior |
 | --- | --- |
-| `/lookup` | `{"member_id":"demo-1"}`. Returns the merged member with opaque ref, field dates, conflicts, contact preferences, effective channels, suppression reason and open gaps. Suppressed members remain visible. |
+| `/lookup` | `{"member_id":"demo-1"}`. Returns the merged member with opaque ref, destination version, field dates, conflicts, contact preferences, effective channels, suppression reason and open gaps. Suppressed members remain visible. |
 | `/search` | `{}` includes suppressed records. Optional exact filters are `care_manager`, `measure` (open code), `risk_level`, `enrollment_status` and `practice`. Practice returns zero because the source omits it. |
 | `/worklist` | Same filters, requires `care_manager`. Only actionable members. Both lists accept one-based `page` and `size` (default 25, max 100) and return items, total, page and size. |
-| `/outcomes` | Use a returned UUID `ref`, a client-generated UUID `request_id`, `channel` (phone or sms), `outcome` (reached, voicemail, no_answer, wrong_number) and `occurred_at` with UTC offset, up to microseconds, through now. Response includes the independent server recording time. |
+| `/outcomes` | Use the `ref` and opaque `destination_version` from the same member response, a client-generated UUID `request_id`, `channel` (phone or sms), `outcome` (reached, voicemail, no_answer, wrong_number) and `occurred_at` with UTC offset, up to microseconds, through now. Response includes the independent server recording time. |
 
-400 indicates invalid input, 401 failed authentication, 404 an unknown reference in that tenant, 409 a denied channel or conflicting retry, 413 an oversized demo body and 429 a demo limit. The API accepts filters in bodies only. Reuse the same request UUID and event fields on transport retries. A different UUID represents a distinct attempt.
+400 indicates invalid input, 401 failed authentication, 404 an unknown reference in that tenant, 409 a stale destination, denied channel or conflicting retry, 413 an oversized demo body and 429 a demo limit. The API accepts filters in bodies only. Reuse the same request UUID and event fields on transport retries. A different UUID represents a distinct attempt.
 
 ### Outreach safety and access
 
-The outcome route records a completed attempt against the current destination. It neither initiates nor authorizes outreach. Submit only when the number used is the current one. The service checks current eligibility for the channel. A 409 means the event was refused or the retry differs. Retain historical evidence in the source for review if the destination changed or consent now denies contact. A successful original retry remains readable after suppression.
+Capture **both** `ref` and `destination_version` from the same lookup, search or worklist item before attempting contact. The server checks this opaque version against the current phone-bearing observation for that tenant and member while holding the import lock. A newer phone-bearing observation can rotate it even for identical digits. A → B → A rotates it twice. A duplicate page or an older page that leaves the selected phone observation unchanged keeps the version. The token cannot prove number ownership or grant channel permission.
 
-Phone and SMS share a normalized destination. A destination with a wrong-number outcome stays blocked if restored, including after another destination fails. A strictly later unambiguous successful contact for those digits can restore contactability. A different usable number has its own history. Formatting checks cannot verify ownership. Same-day disputed numbers cannot establish successful contact. Consent and enrollment restrictions still apply.
+Use the captured version when recording a completed attempt. Missing versions on new writes return 400. **409 `stale_destination` means no attempt was recorded.** Retain the original evidence for manual reconciliation upstream. Never refresh the token and resubmit a historical attempt against the replacement. The endpoint checks current channel eligibility and cannot reconcile earlier attempts on previous destinations. It sends no messages.
+
+Retry a transport failure with the original body, including the version and request ID. Exact retries return the existing receipt even after a change or suppression. Pre-upgrade receipts accept their original tokenless body. Changed content under the same request ID returns 409. A fresh ID represents a separate attempt.
+
+Phone and SMS share a normalized destination. An imported wrong-number event implicates both its reporting snapshot and plausible historical destinations. Attribution remains inferred. Only strictly later unambiguous success for the same digits can clear that destination's failure. A different usable number has its own history. Ambiguous successes never lift restrictions. Opt-out, death, enrollment and gap rules still apply.
 
 The feed has no practice identifiers. A valid practice filter always returns zero. An evaluator can use every serving API and write demo outcomes without signing in. The shared demo can reach capacity or exhaust contactable fixtures. A fresh local database provides an independent sandbox. If the portal permits confidential credential exchange, request the assessment key directly from the submitter through that private channel. Without it, use the demo or local imports.
 
@@ -113,6 +117,6 @@ This assessment uses small synthetic batches and a shared public sandbox. The se
 
 ## Verification
 
-Run `./mvnw -B -ntp verify` for the 17 PostgreSQL HTTP tests. The private files are optional for this suite. The original hosted check used the supplied files, compared both search pages with an independent calculation, checked all six manager lists, tested unauthorized and cross-tenant requests, and replayed a generated outcome after a Railway redeploy. The same receipt and occurrence time survived. See [the build record](docs/DECISIONS.md) for the earlier eligibility counts and fixes.
+Run `./mvnw -B -ntp verify` for the 24 PostgreSQL HTTP tests. The private files are optional for this suite. The original hosted check used the supplied files, compared both search pages with an independent calculation, checked all six manager lists, tested unauthorized and cross-tenant requests, and replayed a generated outcome after a Railway redeploy. The same receipt and occurrence time survived. See [the build record](docs/DECISIONS.md) for the earlier eligibility counts and fixes.
 
 [Written response](docs/SUBMISSION.md) · [Architecture note](docs/ARCHITECTURE.md) · [Stage 2 AI disclosure](docs/AI.md)
