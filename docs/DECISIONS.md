@@ -185,16 +185,24 @@ PostgreSQL, Docker, replay and deployment checks.
 
 ### Reported and inferred destinations
 
-Keep each imported contact occurrence and its reporting day. Derive the evidence
-from dated snapshots on every read. The reporting page's number remains a
-candidate even when an older page arrives later. Include the latest observations
-on or before the UTC event day, all intervening observations and all alternatives
-on a disputed day. The reporting day uses the effective number when a sparse row
-omits it. Unknown digits can implicate every destination. This is conservative
-inference. Historical observations cannot prove who answered.
+For each imported wrong-number event, take the union of all normalized phone
+observations for that tenant and member on or before the reporting snapshot
+day, including the report itself and every disputed alternative. Compute this
+from immutable rows at read time. For any added history, the original candidate
+set remains a subset of the new set. A new January 3 observation cannot erase
+January 1 digits implicated by a January 10 report of a January 5 failure.
+Neither delivery order nor the nearest observation selects one winner.
 
-An imported success needs one consistent normalized number from the event-day
-baseline through reporting. Missing prior evidence, a disputed day, contradictory
+Missing or invalid reporting digits leave the failure unattributed and block
+conservatively across destinations. Observed blanks also leave uncertainty.
+A bound local event still applies only to the captured digits. This wider rule
+can suppress a former number that was never dialed, even when last seen well
+before the event. The source provides no contact-specific destination to
+disprove that possibility. If all observations have usable digits, a phone first seen after a report
+is outside that report's candidate set.
+
+An imported success needs explicit reporting digits and one consistent
+normalized number from the event-day baseline through reporting. Missing prior evidence, a disputed day, contradictory
 reports of the same success or a change across that interval prevents confirmation.
 Success must be strictly later than the latest applicable failure. Phone and SMS
 share the decision. Opt-out, death, active enrollment, channel grants and open
@@ -241,3 +249,16 @@ passed its health check. Local imports and reversed replay reconciled 112
 members, eight claims, 174 gaps, 30 suppressed and 81 actionable. Both updated
 demo requests shared the original receipt. Private evaluator access still
 requires an approved confidential handoff. Generated fixtures are public.
+
+### Final P1-04 review checkpoint
+
+After independent re-review, Codex reproduced the late January 3 failure on
+the frozen revision, replaced nearest-prior failure attribution with the union
+above, and tested chronological, late and three other page orders. Further
+backfills and replay kept A blocked for lookup, worklist and both channels.
+A later specific success cleared A while B remained blocked. A separate sparse
+report test covers a second phone page arriving on the same reporting day.
+The previous full-state replay test still checks versions and original receipts.
+
+The complete Maven verification ran 26 PostgreSQL tests with no failures, errors
+or skips. No API, schema or tenant-routing changes were required for this fix.

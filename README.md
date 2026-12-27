@@ -70,7 +70,7 @@ Use the captured version when recording a completed attempt. Missing versions on
 
 Retry a transport failure with the original body, including the version and request ID. Exact retries return the existing receipt even after a change or suppression. Pre-upgrade receipts accept their original tokenless body. Changed content under the same request ID returns 409. A fresh ID represents a separate attempt.
 
-Phone and SMS share a normalized destination. An imported wrong-number event implicates both its reporting snapshot and plausible historical destinations. Attribution remains inferred. Only strictly later unambiguous success for the same digits can clear that destination's failure. A different usable number has its own history. Ambiguous successes never lift restrictions. Opt-out, death, enrollment and gap rules still apply.
+Phone and SMS share a normalized destination. An imported wrong-number event implicates every number observed through its reporting day. This may suppress an older number that was never dialed. Missing reporting digits block conservatively across destinations. Attribution remains inferred. Only strictly later unambiguous success for the same digits can clear that destination's failure. A different usable number has its own history. Ambiguous successes never lift restrictions. Opt-out, death, enrollment and gap rules still apply.
 
 The feed has no practice identifiers. A valid practice filter always returns zero. An evaluator can use every serving API and write demo outcomes without signing in. The shared demo can reach capacity or exhaust contactable fixtures. A fresh local database provides an independent sandbox. If the portal permits confidential credential exchange, request the assessment key directly from the submitter through that private channel. Without it, use the demo or local imports.
 
@@ -117,6 +117,6 @@ This assessment uses small synthetic batches and a shared public sandbox. The se
 
 ## Verification
 
-Run `./mvnw -B -ntp verify` for the 24 PostgreSQL HTTP tests. The private files are optional for this suite. The original hosted check used the supplied files, compared both search pages with an independent calculation, checked all six manager lists, tested unauthorized and cross-tenant requests, and replayed a generated outcome after a Railway redeploy. The same receipt and occurrence time survived. See [the build record](docs/DECISIONS.md) for the earlier eligibility counts and fixes.
+Run `./mvnw -B -ntp verify` for the 25 PostgreSQL HTTP tests. The private files are optional for this suite. The original hosted check used the supplied files, compared both search pages with an independent calculation, checked all six manager lists, tested unauthorized and cross-tenant requests, and replayed a generated outcome after a Railway redeploy. The same receipt and occurrence time survived. See [the build record](docs/DECISIONS.md) for the earlier eligibility counts and fixes.
 
 [Written response](docs/SUBMISSION.md) · [Architecture note](docs/ARCHITECTURE.md) · [Stage 2 AI disclosure](docs/AI.md)

@@ -15,6 +15,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.time.LocalDate;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.IntStream;
@@ -639,5 +640,61 @@ class OutreachTest {
         assertRestricted("ambiguous-success","WRONG_NUMBER");
         members("2026-02-05",reached.deepCopy().put("last_contact_at","2026-02-05T10:00:00Z"));
         assertThat(lookup("ambiguous-success").path("actionable").asBoolean()).isTrue();
+    }
+
+    @Test
+    void backfillsOnlyAddWrongNumberCandidatesUntilSpecificCorrection() {
+        var orders = List.of(
+                List.of(1,10,11,3), List.of(1,3,10,11),
+                List.of(11,10,3,1), List.of(3,11,1,10), List.of(10,1,3,11));
+        int index = 0;
+        for (var order : orders) {
+            String id = "history-order-" + index++;
+            var a = reachable(id);
+            var b = a.deepCopy().put("phone","2025550180");
+            var report = b.deepCopy().put("last_contact_at","2026-01-05T12:00:00Z")
+                    .put("last_contact_outcome","wrong_number");
+            var pages = Map.of(1,a, 3,b, 10,report, 11,a);
+            var seen = new HashSet<Integer>();
+            for (int day : order) {
+                members(LocalDate.of(2026,1,day).toString(),pages.get(day));
+                seen.add(day);
+                if (seen.containsAll(List.of(1,10,11))) assertRestricted(id,"WRONG_NUMBER");
+            }
+            var frozen = lookup(id);
+            for (int day : List.of(11,10,1,3)) {
+                assertThat(members(LocalDate.of(2026,1,day).toString(),pages.get(day))
+                        .path("inserted").asInt()).isZero();
+            }
+            assertThat(lookup(id).equals(frozen)).isTrue();
+            // Each additional observation displaces the previous floor candidate.
+            for (int day : List.of(2,4,5,8)) {
+                members(LocalDate.of(2026,1,day).toString(),
+                        b.deepCopy().put("phone","202555019" + day));
+                assertRestricted(id,"WRONG_NUMBER");
+            }
+            var success = a.deepCopy().put("last_contact_at","2026-01-12T10:00:00Z")
+                    .put("last_contact_outcome","reached");
+            members("2026-01-12",success);
+            assertThat(lookup(id).path("actionable").asBoolean()).isTrue();
+            assertThat(lookup(id).get("allowed_channels").size()).isEqualTo(2);
+            members("2026-01-13",b);
+            assertRestricted(id,"WRONG_NUMBER");
+            members("2026-01-14",a);
+            assertThat(lookup(id).path("actionable").asBoolean()).isTrue();
+        }
+    }
+
+    @Test
+    void sameDayBackfillCannotNarrowAnUnidentifiedReportingDestination() {
+        var original = reachable("sparse-history");
+        var sparse = original.deepCopy().put("last_contact_at","2026-01-05T10:00:00Z")
+                .put("last_contact_outcome","wrong_number");
+        sparse.remove("phone");
+        members("2026-01-10",sparse);
+        members("2026-01-11",original);
+        assertRestricted("sparse-history","WRONG_NUMBER");
+        members("2026-01-10",original.deepCopy().put("phone","2025550160"));
+        assertRestricted("sparse-history","WRONG_NUMBER");
     }
 }

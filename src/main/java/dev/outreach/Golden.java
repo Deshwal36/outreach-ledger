@@ -68,7 +68,7 @@ final class Golden {
         deceased |= "deceased".equals(data.path("enrollment_status").asText());
         if (data.has("last_contact_at")) {
             recordContact(Instant.parse(data.get("last_contact_at").asText()),
-                    data.get("last_contact_outcome").asText(), null, date);
+                    data.get("last_contact_outcome").asText(), null, data.has("phone") ? date : null);
         }
     }
 
@@ -121,23 +121,13 @@ final class Golden {
 
     private boolean implicated(Evidence event, String current) {
         if (event.destination() != null) return current.equals(event.destination());
-        // Legacy local failures lack both a binding and a reporting page.
+        // Legacy local failures and sparse reports without a phone lack a binding.
         if (event.reportedOn() == null) return true;
-        LocalDate day = LocalDate.ofInstant(event.at(),ZoneOffset.UTC);
-        var prior = phones.floorEntry(day);
-        var report = phones.floorEntry(event.reportedOn());
-        if (report == null) return true;
-        if (prior != null && plausible(prior.getValue(),current)) return true;
-        // A backfill can add event-day candidates but cannot displace the
-        // reporting page. Include intervening changes and same-day disputes.
-        if (plausible(report.getValue(),current)) return true;
-        return phones.tailMap(day,true).entrySet().stream()
-                .takeWhile(e -> !e.getKey().isAfter(event.reportedOn()))
-                .anyMatch(e -> plausible(e.getValue(),current));
-    }
-
-    private static boolean plausible(Set<String> candidates, String current) {
-        return candidates.contains("") || candidates.contains(current);
+        // No destination binding: a backfill must only add suspects. Every
+        // observed number through the report day remains plausible, including
+        // disputed alternatives. Never choose a single nearest candidate.
+        return phones.headMap(event.reportedOn(),true).values().stream()
+                .anyMatch(numbers -> numbers.contains("") || numbers.contains(current));
     }
 
     private boolean confirms(Evidence event, String current) {
