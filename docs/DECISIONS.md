@@ -1,0 +1,11 @@
+# Build record
+
+Stage 2 • Codex inspected the four exports and brief, calculated acceptance counts,
+adapted the local Java 17 smoke build and wrote the initial PostgreSQL schema.
+Shivam supplied the historical requirements, deployment authorization and priorities.
+
+One vendor identity per tenant maps to one opaque UUID. No practice IDs, correction
+links or crosswalk exist. A unique JSONB snapshot per distinct normalized version
+supports conflicting same-day evidence and exact replay. Snapshot date is the only
+available baseline clock. Service date establishes gap timing. Receipt is evidence
+of delivery. Outreach timestamps describe outreach alone.
