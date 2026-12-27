@@ -19,7 +19,9 @@ final class Golden {
     private Instant contact;
     private String outcome;
     private boolean optOut;
-    private record Evidence(Instant at, String result, String destination) {}
+    // Only locally bound events have a confirmed destination. Imported evidence
+    // keeps the reporting day separately from the contact occurrence.
+    private record Evidence(Instant at, String result, String destination, LocalDate reportedOn) {}
     private final List<Evidence> evidence = new ArrayList<>();
     private final NavigableMap<LocalDate,Set<String>> phones = new TreeMap<>();
     private boolean deceased;
@@ -64,7 +66,7 @@ final class Golden {
         deceased |= "deceased".equals(data.path("enrollment_status").asText());
         if (data.has("last_contact_at")) {
             recordContact(Instant.parse(data.get("last_contact_at").asText()),
-                    data.get("last_contact_outcome").asText(), null);
+                    data.get("last_contact_outcome").asText(), null, date);
         }
     }
 
@@ -80,8 +82,12 @@ final class Golden {
     }
 
     void recordContact(Instant at, String result, String destination) {
+        recordContact(at,result,destination,null);
+    }
+
+    private void recordContact(Instant at, String result, String destination, LocalDate reportedOn) {
         if ("wrong_number".equals(result) || "reached".equals(result)) {
-            evidence.add(new Evidence(at,result,destination));
+            evidence.add(new Evidence(at,result,destination,reportedOn));
         }
         if (contact == null || at.isAfter(contact)
                 || (at.equals(contact) && result.compareTo(outcome) > 0)) {
@@ -107,29 +113,50 @@ final class Golden {
         return normalize(fields.path("phone").asText(""));
     }
 
-    // Use the last known set on the UTC event day. A pre-history failure
-    // implicates the first observed set, but cannot establish ownership.
+    private boolean implicated(Evidence event, String current) {
+        if (event.destination() != null) return current.equals(event.destination());
+        // Legacy local failures lack both a binding and a reporting page.
+        if (event.reportedOn() == null) return true;
+        LocalDate day = LocalDate.ofInstant(event.at(),ZoneOffset.UTC);
+        var prior = phones.floorEntry(day);
+        var report = phones.floorEntry(event.reportedOn());
+        if (report == null) return true;
+        if (prior != null && plausible(prior.getValue(),current)) return true;
+        // A backfill can add event-day candidates but cannot displace the
+        // reporting page. Include intervening changes and same-day disputes.
+        if (plausible(report.getValue(),current)) return true;
+        return phones.tailMap(day,true).entrySet().stream()
+                .takeWhile(e -> !e.getKey().isAfter(event.reportedOn()))
+                .anyMatch(e -> plausible(e.getValue(),current));
+    }
+
+    private static boolean plausible(Set<String> candidates, String current) {
+        return candidates.contains("") || candidates.contains(current);
+    }
+
+    private boolean confirms(Evidence event, String current) {
+        if (event.destination() != null) return current.equals(event.destination());
+        if (event.reportedOn() == null || current.isEmpty()) return false;
+        LocalDate day = LocalDate.ofInstant(event.at(),ZoneOffset.UTC);
+        var prior = phones.floorEntry(day);
+        if (prior == null || day.isAfter(event.reportedOn())) return false;
+        // A success spanning a destination change or a disputed day is ambiguous.
+        return phones.subMap(prior.getKey(),true,event.reportedOn(),true).values().stream()
+                .allMatch(numbers -> numbers.equals(Set.of(current)));
+    }
+
     private boolean wrongDestination() {
         String current = destination();
         Instant failure = null;
         Instant success = null;
         for (Evidence event : evidence) {
-            boolean negative = "wrong_number".equals(event.result());
-            if (event.destination() != null) {
-                if (!event.destination().equals(current)) continue;
-            } else {
-                var day = LocalDate.ofInstant(event.at(),ZoneOffset.UTC);
-                var entry = phones.floorEntry(day);
-                if (entry == null && negative) entry = phones.firstEntry();
-                Set<String> candidates = entry == null ? Set.of() : entry.getValue();
-                if (negative) {
-                    if (!candidates.isEmpty() && !candidates.contains("") && !candidates.contains(current)) continue;
-                } else if (!candidates.equals(Set.of(current))) {
-                    continue;
+            if ("wrong_number".equals(event.result())) {
+                if ((failure == null || event.at().isAfter(failure)) && implicated(event,current)) {
+                    failure = event.at();
                 }
+            } else if ((success == null || event.at().isAfter(success)) && confirms(event,current)) {
+                success = event.at();
             }
-            if (negative && (failure == null || event.at().isAfter(failure))) failure = event.at();
-            if (!negative && (success == null || event.at().isAfter(success))) success = event.at();
         }
         return failure != null && (success == null || !success.isAfter(failure));
     }

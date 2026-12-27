@@ -494,4 +494,43 @@ class OutreachTest {
             assertThat(post("/worklist",filter,true).getStatusCode().value()).isEqualTo(400);
         }
     }
+
+    @Test
+    void lateHistoryCannotEraseReportingNumberInEitherOrder() {
+        for (boolean late : List.of(true,false)) {
+            String id = late ? "report-first" : "history-first";
+            var report = reachable(id).put("last_contact_at","2026-01-05T10:00:00Z")
+                    .put("last_contact_outcome","wrong_number");
+            var old = reachable(id).put("phone","2025550180");
+            if (!late) members("2026-01-01",old);
+            members("2026-01-10",report);
+            assertRestricted(id,"WRONG_NUMBER");
+            members("2026-01-01",old);
+            members("2026-01-10",report);
+            assertRestricted(id,"WRONG_NUMBER");
+            // Success between two incompatible observations cannot clear either.
+            var ambiguous = report.deepCopy().put("last_contact_at","2026-01-06T10:00:00Z")
+                    .put("last_contact_outcome","reached");
+            members("2026-01-11",ambiguous);
+            assertRestricted(id,"WRONG_NUMBER");
+            members("2026-01-12",old);
+            assertRestricted(id,"WRONG_NUMBER");
+            members("2026-01-13",reachable(id));
+            var corrected = report.deepCopy().put("last_contact_at","2026-01-14T12:00:00Z")
+                    .put("last_contact_outcome","reached");
+            members("2026-01-14",corrected);
+            members("2026-01-01",old);
+            members("2026-01-10",report);
+            assertThat(lookup(id).path("actionable").asBoolean()).isTrue();
+            members("2026-01-15",old);
+            assertRestricted(id,"WRONG_NUMBER");
+            var opted = corrected.deepCopy();
+            opted.withObject("/contact_prefs").put("do_not_contact",true);
+            members("2026-01-16",opted);
+            assertRestricted(id,"opt_out_or_unknown");
+            members("2026-01-17",corrected.deepCopy().put("enrollment_status","deceased"));
+            members("2026-01-18",corrected);
+            assertRestricted(id,"deceased");
+        }
+    }
 }
