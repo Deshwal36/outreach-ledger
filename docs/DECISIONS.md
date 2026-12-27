@@ -9,3 +9,9 @@ links or crosswalk exist. A unique JSONB snapshot per distinct normalized versio
 supports conflicting same-day evidence and exact replay. Snapshot date is the only
 available baseline clock. Service date establishes gap timing. Receipt is evidence
 of delivery. Outreach timestamps describe outreach alone.
+
+Codex implemented normalized imports, reconciliation, status and lookup. The first
+local PostgreSQL pass rejected a blank phone. After retaining it as unreachable,
+all 112 lookups succeeded and replay added zero rows. Railway readiness returned
+UP after pinning PORT to the domain target. Shivam chose public generated demo
+access plus a separately keyed export tenant and private reviewer handoff.
