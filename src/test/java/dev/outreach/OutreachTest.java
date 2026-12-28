@@ -91,6 +91,9 @@ class OutreachTest {
         members("2026-02-01",one);
         assertThat(lookup("one").path("suppressed").asBoolean()).isTrue();
         members("2026-03-02",one);
+        // Stage 3: a later v1 grant alone cannot release an explicit opt-out.
+        assertThat(lookup("one").path("suppressed").asBoolean()).isTrue();
+        delta(update("one","2026-03-03T00:00:00Z","opted_in"));
         assertThat(lookup("one").path("actionable").asBoolean()).isTrue();
         assertThat(lookup("one").has("first_name")).isTrue();
     }
@@ -334,6 +337,9 @@ class OutreachTest {
         assertThat(after.get("ref").equals(before.get("ref"))).isTrue();
         assertThat(after.at("/contact_prefs/do_not_contact").asBoolean()).isTrue();
         members("2026-02-02",opted,dead);
+        // Stage 3: a later v1 grant alone cannot release an explicit opt-out.
+        assertThat(lookup("restricted-update").path("suppressed").asBoolean()).isTrue();
+        delta(update("restricted-update","2026-02-03T00:00:00Z","opted_in"));
         assertThat(lookup("restricted-update").path("actionable").asBoolean()).isTrue();
         assertRestricted("death-update","deceased");
     }
@@ -696,5 +702,126 @@ class OutreachTest {
         assertRestricted("sparse-history","WRONG_NUMBER");
         members("2026-01-10",original.deepCopy().put("phone","2025550160"));
         assertRestricted("sparse-history","WRONG_NUMBER");
+    }
+
+    private ObjectNode update(String id, String at, String state) {
+        var entry = mapper.createObjectNode().put("subject_id",id).put("record_version",2)
+                .put("source_updated_at",at);
+        if (state != null) entry.putObject("consent").put("outreach_status",state);
+        return entry;
+    }
+
+    private ObjectNode batch(JsonNode... rows) {
+        var page = mapper.createObjectNode().put("schema_version",2);
+        var data = page.putArray("records");
+        for (var row : rows) data.add(row);
+        return page;
+    }
+
+    private JsonNode delta(JsonNode... rows) {
+        return ok("/imports/members",batch(rows));
+    }
+
+    @Test
+    void deltaOnlyIdentityHasPhoneOnlyAndPreservesLegacyContract() {
+        var first = update("isolated-v2","2026-07-01T04:00:00.123456789Z","opted_in")
+                .put("status","active").put("care_manager","Overlap").put("risk_tier",4);
+        first.putObject("contact").put("phone_e164","+12025550101");
+        first.putArray("open_gaps").add("A").add("B");
+        first.putObject("last_outreach").put("at","2026-06-02T09:45:00Z").put("outcome","voicemail");
+        assertThat(delta(first,first).path("inserted").asInt()).isOne();
+        var member = lookup("isolated-v2");
+        assertThat(member.path("actionable").asBoolean()).isTrue();
+        assertThat(member.get("allowed_channels").toString()).isEqualTo("[\"phone\"]");
+        assertThat(member.get("risk_level").asText()).isEqualTo("Very High");
+        assertThat(member.get("last_contact_outcome").asText()).isEqualTo("voicemail");
+        assertThat(member.at("/field_updated_at/risk_level").asText()).isEqualTo("2026-07-01T04:00:00.123456789Z");
+        assertThat(post("/outcomes",event(member).put("channel","sms"),true).getStatusCode().value()).isEqualTo(409);
+        assertThat(ok("/worklist",mapper.createObjectNode().put("care_manager","Overlap"))
+                .path("total").asInt()).isOne();
+        var old = row("isolated-v2").put("phone","2025550121").put("risk_level","Low");
+        members("2026-06-01",old);
+        assertThat(delta(first).get("inserted").asInt()).isZero();
+        var replay = lookup("isolated-v2");
+        assertThat(replay.get("ref").equals(member.get("ref"))).isTrue();
+        assertThat(replay.get("destination_version").equals(member.get("destination_version"))).isTrue();
+        assertThat(replay.get("risk_level").asText()).isEqualTo("Very High");
+        assertThat(ok("/demo/search",mapper.createObjectNode()).get("total").asInt()).isEqualTo(12);
+        assertThat(post("/demo/lookup",old,false).getStatusCode().value()).isEqualTo(404);
+    }
+
+    @Test
+    void fieldClocksRespectNanosecondsSparseValuesAndOlderEvidenceInEitherOrder() {
+        for (boolean reverse : List.of(true,false)) {
+            String id = reverse ? "disordered" : "ordered";
+            var origin = row(id).put("risk_level","Low").put("first_name","Example")
+                    .put("last_contact_at","2026-01-03T10:00:00Z").put("last_contact_outcome","voicemail");
+            var old = update(id,"2026-01-01T15:00:00Z","opted_in").put("care_manager","Earlier")
+                    .put("risk_tier",4).put("last_name","Known");
+            var first = update(id,"2026-01-06T15:00:00.000000001Z","opted_in").put("risk_tier",4);
+            var newer = update(id,"2026-01-06T15:00:00.000000002Z",null).put("risk_tier",2)
+                    .putNull("care_manager").putNull("open_gaps").putNull("first_name");
+            newer.putObject("last_outreach").putNull("at").putNull("outcome");
+            if (reverse) delta(newer,first,old);
+            members("2026-01-05",origin);
+            if (!reverse) delta(old,first,newer);
+            var found = lookup(id);
+            assertThat(found.get("care_manager").asText()).isEqualTo("Test");
+            assertThat(found.get("first_name").asText()).isEqualTo("Example");
+            assertThat(found.get("last_name").asText()).isEqualTo("Known");
+            assertThat(found.get("risk_level").asText()).isEqualTo("Moderate");
+            assertThat(found.get("last_contact_outcome").asText()).isEqualTo("voicemail");
+            assertThat(found.get("open_gaps").size()).isEqualTo(2);
+            assertThat(found.get("conflicts").isEmpty()).isTrue();
+            assertThat(found.at("/field_updated_at/risk_level").asText()).endsWith("000000002Z");
+            delta(first,old,newer);
+            members("2026-01-05",origin);
+            assertThat(found.equals(lookup(id))).isTrue();
+            members("2026-01-07",origin);
+            assertThat(lookup(id).path("risk_level").asText()).isEqualTo("Low");
+        }
+    }
+
+    @Test
+    void overlappingVetoesNeedExplicitNewerConfirmationAndRespectChannelDenials() {
+        for (String state : List.of("unknown","opted_out")) {
+            String id = "blocked-" + state;
+            var v1 = row(id).put("care_manager","Safety");
+            members("2026-05-01",v1);
+            var denied = update(id,"2026-05-03T12:00:00Z",state);
+            var permission = update(id,"2026-05-03T18:00:00Z","opted_in");
+            delta(permission,denied);
+            assertRestricted(id,"opt_out_or_unknown");
+            assertThat(lookup(id).get("outreach_status").asText()).isEqualTo(state);
+            var partial = update(id,"2026-05-04T01:00:00Z",null);
+            partial.putObject("consent").putNull("outreach_status");
+            delta(partial,update(id,"2026-05-02T04:00:00Z","opted_in"));
+            members("2026-05-05",v1);
+            assertRestricted(id,"opt_out_or_unknown");
+            var release = update(id,"2026-05-06T10:00:00Z","opted_in");
+            delta(release);
+            var allowed = lookup(id);
+            assertThat(allowed.path("actionable").asBoolean()).isTrue();
+            assertThat(allowed.get("allowed_channels").toString()).isEqualTo("[\"phone\"]");
+            assertThat(post("/outcomes",event(allowed).put("channel","sms"),true).getStatusCode().value())
+                    .isEqualTo(409);
+            delta(denied);
+            assertThat(lookup(id).equals(allowed)).isTrue();
+        }
+    }
+
+    @Test
+    void lateV1OptOutBeatsTiedOrOlderConfirmationButNewDayCanCorrect() {
+        var source = reachable("vendor-overlap");
+        source.withObject("/contact_prefs").put("do_not_contact",true);
+        var sameDay = update("vendor-overlap","2026-04-05T23:59:59Z","opted_in");
+        delta(sameDay,update("vendor-overlap","2026-04-03T10:00:00Z","opted_in"));
+        members("2026-04-05",source);
+        assertRestricted("vendor-overlap","opt_out_or_unknown");
+        delta(update("vendor-overlap","2026-04-06T00:00:00Z","opted_in"));
+        assertThat(lookup("vendor-overlap").path("actionable").asBoolean()).isTrue();
+        members("2026-04-07",source);
+        delta(sameDay);
+        assertRestricted("vendor-overlap","opt_out_or_unknown");
     }
 }

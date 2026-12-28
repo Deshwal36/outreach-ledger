@@ -30,7 +30,7 @@ class Ledger {
         db.query("""
                 select source_id,ref,as_of,payload,destination_version from snapshot join member using(tenant,source_id)
                 where tenant=?
-                """ + filter + " order by source_id,as_of,payload", (RowCallbackHandler) rs -> {
+                """ + filter + " order by source_id,as_of,payload->>'source_updated_at' nulls first,payload", (RowCallbackHandler) rs -> {
             String source = rs.getString("source_id");
             UUID ref = rs.getObject("ref", UUID.class);
             Golden member = members.computeIfAbsent(source,
@@ -48,6 +48,12 @@ class Ledger {
             var member = members.get(rs.getString("source_id"));
             if (member != null) member.restrict(rs.getObject("as_of",LocalDate.class),
                     rs.getString("restriction"));
+        }, args);
+        db.query("""
+                select source_id,observed_at,restriction from rejected_v2_restriction where tenant=?
+                """ + filter, (RowCallbackHandler) rs -> {
+            var member = members.get(rs.getString("source_id"));
+            if (member != null) member.rejectedV2(rs.getString("observed_at"),rs.getString("restriction"));
         }, args);
         db.query("""
                 select source_id,code,service_day from claim where tenant=? and note='closes_gap'

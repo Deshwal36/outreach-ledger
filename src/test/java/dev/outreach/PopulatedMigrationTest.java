@@ -29,6 +29,7 @@ class PopulatedMigrationTest {
     static final UUID oldRef = UUID.randomUUID();
     static final UUID oldRetry = UUID.randomUUID();
     static final UUID boundRef = UUID.randomUUID();
+    static UUID originalVersion;
     static final UUID boundRetry = UUID.randomUUID();
 
     @DynamicPropertySource
@@ -53,7 +54,11 @@ class PopulatedMigrationTest {
                 insert into outcome(tenant,retry_key,ref,occurred_at,recorded_at,channel,result,destination)
                 values ('exports',?,?,'2026-01-02T12:00:00Z','2026-01-02T13:00:00Z','phone','wrong_number','2025550105')
                 """,boundRetry,boundRef);
-        // The normal application startup must migrate real populated V4 tables.
+        // Let the production application perform V6 on an occupied V5 ledger.
+        Flyway.configure().dataSource(source).target("5").load().migrate();
+        originalVersion = db.queryForObject("""
+                select destination_version from snapshot where tenant='exports' and source_id='bound'
+                """,UUID.class);
         registry.add("spring.datasource.url",postgres::getJdbcUrl);
         registry.add("spring.datasource.username",postgres::getUsername);
         registry.add("spring.datasource.password",postgres::getPassword);
@@ -79,7 +84,7 @@ class PopulatedMigrationTest {
     @Test
     void existingReferencesRestrictionsAndReceiptsSurviveUpgrade() {
         assertThat(db.queryForObject("select count(*) from flyway_schema_history where success",
-                Integer.class)).isEqualTo(5);
+                Integer.class)).isEqualTo(6);
         for (String id : new String[]{"old","bound"}) {
             boolean legacy = id.equals("old");
             var record = find(id);
@@ -89,6 +94,20 @@ class PopulatedMigrationTest {
             var request = mapper.createObjectNode().put("ref",ref.toString())
                     .put("request_id",(legacy ? oldRetry : boundRetry).toString()).put("channel","phone")
                     .put("occurred_at","2026-01-02T12:00:00Z").put("outcome","wrong_number");
+            if (!legacy) {
+                assertThat(originalVersion.toString().equals(record.path("destination_version").asText())).isTrue();
+                var delta = mapper.createObjectNode().put("schema_version",2);
+                delta.putArray("records").addObject().put("subject_id",id).put("record_version",2)
+                        .put("risk_tier",4).put("source_updated_at","2026-01-02T14:55:00.123456789Z")
+                        .putObject("consent").put("outreach_status","opted_in");
+                send("/imports/members",delta,200);
+                assertThat(send("/imports/members",delta,200).path("inserted").asInt()).isZero();
+                var merged = find(id);
+                assertThat(merged.get("ref").equals(record.get("ref"))).isTrue();
+                assertThat(merged.get("destination_version").equals(record.get("destination_version"))).isTrue();
+                assertThat(merged.get("reason").asText()).isEqualTo("WRONG_NUMBER");
+                assertThat(merged.get("risk_level").asText()).isEqualTo("Very High");
+            }
             var receipt = send("/outcomes",request,200);
             assertThat(receipt.path("replay").asBoolean()).isTrue();
             assertThat(receipt.path("recordedAt").asText()).isEqualTo("2026-01-02T13:00:00Z");
