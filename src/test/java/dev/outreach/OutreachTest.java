@@ -824,4 +824,133 @@ class OutreachTest {
         delta(sameDay);
         assertRestricted("vendor-overlap","opt_out_or_unknown");
     }
+
+    @Test
+    void versionChecksAndToggleIsolateInvalidRowsWithoutDiscardingTrustedSafety() {
+        var good = update("legit-v2","2026-06-02T00:00:00Z","opted_in").put("risk_tier",2);
+        for (var malformed : List.of(batch(good).put("schema_version",3),
+                batch(good).put("schema_version","2"),batch(good).putNull("records"),
+                batch(good).put("snapshot_date","2026-06-01"),batch(good).putArray("data").objectNode())) {
+            assertThat(post("/imports/members",malformed,true).getStatusCode().value()).isEqualTo(400);
+        }
+        assertThat(post("/imports/claims",batch(good),true).getStatusCode().value()).isEqualTo(400);
+        assertThat(post("/imports/members",batch(good),false).getStatusCode().value()).isEqualTo(401);
+        assertThat(post("/demo/imports/members",batch(good),false).getStatusCode().value()).isEqualTo(401);
+        members("2026-05-01",reachable("malformed-v2"),reachable("bad-death"),reachable("trusted"));
+        var deny = update("malformed-v2","2026-05-03T10:00:00Z","opted_out")
+                .put("risk_tier",5).put("first_name","Discard");
+        var death = update("bad-death","2026-05-03T10:00:00Z","opted_in").put("status","deceased");
+        death.putObject("contact").put("phone_e164","invalid");
+        var wrongVersion = good.deepCopy().put("record_version",1);
+        var invalidTime = good.deepCopy().put("source_updated_at","not-a-date");
+        var padded = deny.deepCopy().put("subject_id"," trusted ");
+        var absent = deny.deepCopy();
+        absent.remove("subject_id");
+        var result = delta(deny,death,wrongVersion,padded,absent,invalidTime,good);
+        assertThat(result.path("rejected").asInt()).isEqualTo(6);
+        assertThat(result.path("inserted").asInt()).isOne();
+        assertThat(lookup("malformed-v2").has("first_name")).isFalse();
+        assertThat(lookup("trusted").path("actionable").asBoolean()).isTrue();
+        assertRestricted("malformed-v2","opt_out_or_unknown");
+        assertRestricted("bad-death","deceased");
+        var disabled = new ExportReader(db,mapper,false);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> disabled.ingest("exports",batch(good),true))
+                .isInstanceOf(IllegalArgumentException.class);
+        members("2026-06-10",reachable("malformed-v2"));
+        assertRestricted("malformed-v2","opt_out_or_unknown");
+        delta(update("malformed-v2","2026-06-11T12:00:00Z","opted_in"));
+        assertThat(lookup("malformed-v2").get("actionable").asBoolean()).isTrue();
+        assertRestricted("bad-death","deceased");
+    }
+
+    @Test
+    void clinicalEvidenceSurvivesSchemaTransitionAndSparseUpdates() {
+        var source = row("delta-gaps");
+        var claims = mapper.createObjectNode();
+        claims.putArray("data").addObject().put("member_id","delta-gaps").put("code","A")
+                .put("note","closes_gap").put("service_date","2026-02-04").put("received_date","2026-04-01");
+        members("2026-02-01",source);
+        ok("/imports/claims",claims);
+        var replacement = update("delta-gaps","2026-03-01T00:00:00Z","opted_in");
+        replacement.putArray("open_gaps").add("C").add("A");
+        delta(replacement);
+        assertThat(lookup("delta-gaps").get("open_gaps").toString()).isEqualTo("[\"C\"]");
+        assertThat(ok("/imports/claims",claims).get("inserted").asInt()).isZero();
+        delta(update("delta-gaps","2026-03-02T00:00:00Z",null).putNull("open_gaps"));
+        assertThat(lookup("delta-gaps").get("open_gaps").size()).isOne();
+        var empty = update("delta-gaps","2026-03-03T00:00:00Z",null);
+        empty.putArray("open_gaps");
+        delta(empty);
+        assertThat(lookup("delta-gaps").get("open_gaps").size()).isZero();
+        assertThat(lookup("delta-gaps").get("actionable").asBoolean()).isFalse();
+        delta(replacement);
+        assertThat(lookup("delta-gaps").get("open_gaps").size()).isZero();
+    }
+
+    @Test
+    void e164CannotEvadeBoundFailuresOrBreakRecordedReceipts() {
+        var before = reachable("overlap-outcomes");
+        members("2026-01-01",before);
+        var old = lookup("overlap-outcomes");
+        var failure = event(old).put("outcome","wrong_number");
+        var receipt = ok("/outcomes",failure);
+        var restated = update("overlap-outcomes","2026-03-04T12:00:00Z","opted_in");
+        restated.putObject("contact").put("phone_e164","+12025550101");
+        delta(restated);
+        assertRestricted("overlap-outcomes","WRONG_NUMBER");
+        var corrected = restated.deepCopy().put("source_updated_at","2026-03-05T00:00:00Z");
+        corrected.withObject("/contact").put("phone_e164","+12025550134");
+        delta(corrected);
+        var now = lookup("overlap-outcomes");
+        assertThat(now.path("actionable").asBoolean()).isTrue();
+        assertThat(now.get("ref").equals(old.get("ref"))).isTrue();
+        assertThat(now.get("destination_version").equals(old.get("destination_version"))).isFalse();
+        assertThat(post("/outcomes",event(old),true).getStatusCode().value()).isEqualTo(409);
+        assertThat(ok("/outcomes",failure).get("recordedAt").equals(receipt.get("recordedAt"))).isTrue();
+        assertThat(post("/outcomes",failure.deepCopy().put("channel","sms"),true)
+                .getStatusCode().value()).isEqualTo(409);
+        delta(corrected,restated,corrected);
+        assertThat(lookup("overlap-outcomes").equals(now)).isTrue();
+        members("2026-03-06",before);
+        assertRestricted("overlap-outcomes","WRONG_NUMBER");
+    }
+
+    @Test
+    void disenrollmentMayBeCorrectedButDeathAndChannelVetoSurvive() {
+        var start = reachable("inactive-overlap");
+        start.withObject("/contact_prefs").put("phone",false);
+        members("2026-01-01",start);
+        var inactive = update("inactive-overlap","2026-01-02T09:00:00Z","opted_in")
+                .put("status","disenrolled");
+        var active = update("inactive-overlap","2026-01-02T10:00:00Z","opted_in").put("status","active");
+        delta(inactive);
+        assertRestricted("inactive-overlap","inactive_or_unknown");
+        var filter = mapper.createObjectNode().put("care_manager","Safety").put("enrollment_status","disenrolled");
+        assertThat(ok("/search",filter).path("total").asInt()).isOne();
+        assertThat(ok("/worklist",filter).path("total").asInt()).isZero();
+        delta(active,inactive);
+        var restored = lookup("inactive-overlap");
+        assertThat(restored.path("actionable").asBoolean()).isTrue();
+        assertThat(restored.path("allowed_channels").toString()).isEqualTo("[\"sms\"]");
+        assertThat(post("/outcomes",event(restored),true).getStatusCode().value()).isEqualTo(409);
+        delta(inactive.deepCopy().put("status","deceased").put("source_updated_at","2025-12-31T00:00:00Z"));
+        delta(active);
+        assertRestricted("inactive-overlap","deceased");
+    }
+
+    @Test
+    void sameDayCrossVersionDisputesAreDeterministicAndFailClosed() {
+        var origin = reachable("day-overlap").put("risk_level","Low");
+        var change = update("day-overlap","2026-04-02T18:00:00Z","opted_in").put("risk_tier",4);
+        delta(change);
+        members("2026-04-02",origin);
+        var first = lookup("day-overlap");
+        assertThat(first.path("conflicts").toString()).contains("risk_level");
+        assertRestricted("day-overlap","conflict");
+        delta(change);
+        members("2026-04-02",origin);
+        assertThat(lookup("day-overlap").equals(first)).isTrue();
+        delta(update("day-overlap","2026-04-03T11:10:00Z",null).put("risk_tier",3));
+        assertThat(lookup("day-overlap").path("actionable").asBoolean()).isTrue();
+    }
 }
