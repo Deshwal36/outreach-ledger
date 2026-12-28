@@ -262,3 +262,64 @@ The previous full-state replay test still checks versions and original receipts.
 
 The complete Maven verification ran 26 PostgreSQL tests with no failures, errors
 or skips. No API, schema or tenant-routing changes were required for this fix.
+
+## Stage 3 • Mixed member feeds
+
+**Confirmed by Elena.** Vendor identity is stable within a tenant. Ordinary fields
+follow source freshness across versions. Global opt-outs and unknown consent
+suppress outreach independently. Channel grants alone cannot remove a denial.
+The v2 envelope is version 2 with a records array. The changelog and delta use
+record_version 2. The supplied Stage 3 brief in the task message was used because
+a separate brief file was absent from the stage folder.
+
+**Engineering assumptions approved for this cutover.** An explicit accepted v2
+opted_in on a strictly later UTC day can clear older restrictions. All denials
+win within a day, including against precise confirmations. Absent consent has
+no authority. A new identity needs an explicit grant. V1 channel restrictions
+survive a v2 global confirmation. Without v1 channel history, grant only phone
+following explicit confirmation with an eligible destination. Local eligibility
+checks include consent, destination and sticky death. Consent cannot revive the
+deceased. Disenrolled members remain searchable and a newer active field can
+restore eligibility. A trustworthy denial with no usable timestamp requires
+manual correction because its age is unknown.
+
+**Implementation.** The same tenant and source key, normalized immutable JSONB
+versions and Flyway V5 UUIDs cover both inputs. Existing v1 rows retain date
+granularity. The adapter writes normalized UTC timestamps with nine fractional
+digits. Per-field merges use UTC day then exact timestamp when both sides have
+one. A differing date-only observation on the same day or disagreement at an
+equal instant marks the affected field disputed and blocks serving for outreach.
+JSONB ordering gives a deterministic display value. A later comparable value
+settles the dispute. Ordinary nulls and absent fields leave known values intact.
+Field dates remain available, with additive exact provenance for v2 fields.
+
+V6 adds one denial table for rejected v2 rows keyed by tenant, exact source ID,
+time and restriction. No changes to migrations V1–V5. Rejected rows cannot
+supply positive authority. Death, disenrollment, negative consent and trustworthy
+wrong-number signals survive validation errors. Unbound rejected failures block conservatively. V1 rejected restrictions retain their day clock. Service dates
+remain authoritative for claims. A continuously listed gap on a v2 delta keeps
+its earlier annual origin so an intervening closure survives. Removal followed
+by a new open episode resets that origin. Missing and null arrays preserve gaps,
+while an empty array clears them. Contact history keeps actual occurrence time
+and number-specific evidence. Trust no inferred permission from phone syntax.
+
+**Verification before independent review.** The initial suite exposed two
+superseded v1-only releases and the V5 migration counter. Both release tests now
+prove that a later v1 grant stays blocked and only a later v2 opt-in restores
+eligibility. The migration test seeds V2 and V4, captures the populated V5
+destination version, runs V6, merges and replays v2, and verifies the prior
+references, binding, suppression and retry receipts. Maven verify passed 35
+tests on PostgreSQL 16, including isolation, reversed deliveries and the v2 gate.
+
+A separate calculation predicted the supplied-data totals. Local Docker and
+PostgreSQL reproduced 112 members, 8 claims, 174 gaps, 30 suppressed and 81
+actionable before the delta. Six rows produced five distinct observations, four
+overlapping identities and one addition. Two newly restricted members leave
+the worklist, the addition contributes one, a stale November row loses and an
+existing death stays suppressed. Net gaps decreased by one. After replay:
+113 members, 8 claims, 173 gaps, 32 suppressed, 80 actionable and one eligible
+member without a gap. Reverse replay preserved both search pages, original
+references, destination tokens and all six ordered lists. A second local process
+with v2 intake disabled rejected the delta, replayed v1 and served the merged
+state. Rollback is an intake pause. A bad merged observation requires corrective
+evidence. The public deployment stays at Stage 2 pending review.

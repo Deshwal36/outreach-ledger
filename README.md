@@ -4,6 +4,60 @@
 
 The service reconciles two member pages, recent claims and contact events into a member view and a ranked outreach list. All records are synthetic. The landing page shows aggregate export counts and the latest batch timestamp.
 
+## Stage 3 review candidate
+
+[Cutover note](docs/STAGE_3_CHANGE.md) · [Decision record](docs/DECISIONS.md) · [Stage 3 AI use](docs/STAGE_3_AI.md)
+
+The public URL above serves the submitted Stage 2 build until review passes.
+Use a local database to check this branch. The existing feeds, lookup, search,
+worklist, outcome receipts and demo retain their paths and tenant boundaries.
+The same private member POST accepts a v1 dated page or a v2 delta. Keep the
+supplied files outside the Git checkout. Use the helper under Access and imports,
+set BASE to the local service and DATA to the external v1 directory. After
+importing both pages and claims, set DELTA to the local path of the v2 JSON file.
+
+```sh
+private_post imports/members "$DELTA"
+private_post imports/members "$DELTA"
+curl -fsS "$BASE/status"
+```
+
+The v2 envelope requires integer `schema_version=2` and a `records` array.
+Each row requires `subject_id`, integer `record_version=2` and a UTC
+`source_updated_at`. Unsupported envelopes return 400. Invalid rows count as
+rejected and valid siblings proceed. Trustworthy safety denials survive.
+The accepted UTC observation timestamp is retained inside the existing
+snapshot ledger. Exact duplicate observations insert once. V6 adds an isolated
+table for rejected restrictions. V1–V5 and their evidence are unchanged.
+
+* Map subject to the tenant's existing vendor ID. Read `contact.phone_e164`
+  and normalize +1 to domestic digits for comparison with v1 and bound events.
+  Other country codes remain unavailable for outreach. Tiers 1–4 map to Low,
+  Moderate, High and Very High. Priority order is unchanged. Map `status` to
+  enrollment and `last_outreach.at/outcome` to contact history.
+* Resolve fields independently. V1 uses its snapshot day and v2 uses exact UTC
+  time. Contradictory observations of equal or incomparable time suppress.
+  Sparse/null fields preserve prior values. A supplied gap array replaces the
+  baseline while carrying forward applicable claim closures. Death is sticky.
+  Disenrollment blocks until a newer active observation.
+* An opted-out or unknown state blocks every channel until explicit v2 opt-in
+  on a later UTC day. V1 grants cannot release that restriction. Existing v1
+  phone and SMS limits remain in force. An opted-in v2-only member with valid
+  digits may use phone only. See the decision record for assumptions and tests.
+* To pause v2 imports set `VERIDIAN_V2_ENABLED=false` and restart this release.
+  Late v1, claims, merged data, denials and historical receipts remain available.
+  Re-enable by setting it to true. Keep the migrated database and current reader.
+  A bad observation requires reconciliation even after intake stops.
+
+Verified locally with PostgreSQL 16 and Docker. Six supplied rows added five
+observations including one new identity. All 112 prior references survived.
+Totals moved from 112 to 113 members, 174 to 173 gaps, 30 to 32 suppressed
+and 81 to 80 actionable. Claims stayed at eight. One eligible member had zero
+gaps. Replay added nothing. The Stage 2 examples and original counts below
+describe the starting state. For this branch, run `./mvnw -B -ntp verify`
+for 35 tests including a populated V5 upgrade. The flag was tested against
+the same populated local database with v1 still accepting replay.
+
 ## Review in two minutes
 
 Use a terminal with curl, jq and uuidgen. The public demo contains 12 generated records. It shares the reconciliation and outcome logic with the export tenant. Public changes are visible to other demo users. Use generated data only.
@@ -117,6 +171,6 @@ This assessment uses small synthetic batches and a shared public sandbox. The se
 
 ## Verification
 
-Run `./mvnw -B -ntp verify` for the 25 PostgreSQL HTTP tests. The private files are optional for this suite. The original hosted check used the supplied files, compared both search pages with an independent calculation, checked all six manager lists, tested unauthorized and cross-tenant requests, and replayed a generated outcome after a Railway redeploy. The same receipt and occurrence time survived. See [the build record](docs/DECISIONS.md) for the earlier eligibility counts and fixes.
+Run `./mvnw -B -ntp verify` for the full suite. The original Stage 2 release had 25 HTTP tests and a migration test. The private files are optional for this suite. The original hosted check used the supplied files, compared both search pages with an independent calculation, checked all six manager lists, tested unauthorized and cross-tenant requests, and replayed a generated outcome after a Railway redeploy. The same receipt and occurrence time survived. See [the build record](docs/DECISIONS.md) for the earlier eligibility counts and fixes.
 
 [Written response](docs/SUBMISSION.md) · [Architecture note](docs/ARCHITECTURE.md) · [Stage 2 AI disclosure](docs/AI.md)
