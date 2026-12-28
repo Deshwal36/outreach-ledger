@@ -953,4 +953,40 @@ class OutreachTest {
         delta(update("day-overlap","2026-04-03T11:10:00Z",null).put("risk_tier",3));
         assertThat(lookup("day-overlap").path("actionable").asBoolean()).isTrue();
     }
+
+    @Test
+    void rejectedPhoneDenialVetoesDeltaFallbackUntilNewerV1PhoneGrant() {
+        for (boolean denialFirst : List.of(true,false)) {
+            String id = denialFirst ? "denial-first" : "delta-first";
+            var invalid = row(id).put("last_contact_at","bad-time");
+            invalid.withObject("/contact_prefs").put("phone",false);
+            var active = update(id,"2026-02-02T09:00:00Z","opted_in")
+                    .put("status","active").put("care_manager","Safety");
+            active.putObject("contact").put("phone_e164","+12025550101");
+            active.putArray("open_gaps").add("A").add("B");
+
+            if (!denialFirst) delta(active);
+            assertThat(members("2026-02-01",invalid).get("rejected").asInt()).isOne();
+            delta(active);
+            assertRestricted(id,"no_channel");
+            var blocked = lookup(id);
+            assertThat(blocked.at("/contact_prefs/phone").asBoolean()).isFalse();
+            assertThat(blocked.path("outreach_status").asText()).isEqualTo("opted_in");
+            members("2026-02-01",invalid);
+            delta(active);
+            assertThat(lookup(id).equals(blocked)).isTrue();
+            assertRestricted(id,"no_channel");
+
+            var grant = row(id).put("care_manager","Safety");
+            members("2026-02-01",grant);
+            assertRestricted(id,"no_channel");
+            members("2026-02-03",grant);
+            members("2026-02-01",invalid);
+            delta(active);
+            var restored = lookup(id);
+            assertThat(restored.path("actionable").asBoolean()).isTrue();
+            assertThat(restored.path("allowed_channels").toString()).isEqualTo("[\"phone\"]");
+            assertThat(ok("/outcomes",event(restored)).path("replay").asBoolean()).isFalse();
+        }
+    }
 }

@@ -3,6 +3,7 @@ package dev.outreach;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.time.LocalDate;
+import java.util.EnumMap;
 import java.util.EnumSet;
 
 // Global authority and channel grants have separate lifetimes. Vendor day-only
@@ -13,6 +14,7 @@ final class OutreachConsent {
     private LocalDate channelDay;
     private String restriction;
     private boolean v1Permission;
+    private final EnumMap<Golden.Channel,LocalDate> channelDenials = new EnumMap<>(Golden.Channel.class);
     private final EnumSet<Golden.Channel> grants = EnumSet.noneOf(Golden.Channel.class);
 
     void observe(LocalDate day, JsonNode snapshot) {
@@ -37,7 +39,10 @@ final class OutreachConsent {
 
     void deny(LocalDate day, String kind) {
         if ("phone".equals(kind) || "sms".equals(kind)) {
-            if (channelDay == null || !day.isBefore(channelDay)) grants.remove(Golden.Channel.valueOf(kind));
+            // A rejected denial can predate the first valid snapshot. Keep
+            // its clock independently of grants and the v2 fallback.
+            channelDenials.merge(Golden.Channel.valueOf(kind),day,
+                    (prior,next) -> prior.isAfter(next) ? prior : next);
             return;
         }
         if (denial == null || day.isAfter(denial) || (day.equals(denial) && "opted_out".equals(kind))) {
@@ -57,6 +62,8 @@ final class OutreachConsent {
     }
 
     boolean authorized(Golden.Channel channel) {
+        LocalDate denied = channelDenials.get(channel);
+        if (denied != null && (channelDay == null || !channelDay.isAfter(denied))) return false;
         if (channelDay == null) return channel == Golden.Channel.phone && confirmation != null;
         return grants.contains(channel);
     }

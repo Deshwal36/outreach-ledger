@@ -323,3 +323,18 @@ references, destination tokens and all six ordered lists. A second local process
 with v2 intake disabled rejected the delta, replayed v1 and served the merged
 state. Rollback is an intake pause. A bad merged observation requires corrective
 evidence. The public deployment stays at Stage 2 pending review.
+
+### Focused re-review • Rejected channel veto
+
+A malformed v1 row could carry a trusted phone denial before the first usable
+snapshot. Removing phone from an empty grant set lost that veto when the v2
+fallback ran. Keep the latest rejected denial date per channel independently.
+Check it before both grant paths. Only a strictly later accepted v1 observation
+that explicitly permits that channel can overcome it. Other safety gates still
+apply. V2 global permission never releases a channel veto. Existing persisted
+restrictions suffice, with no migration or receipt changes.
+
+The generated HTTP regression failed against the frozen cutover code. It now
+passes in both orders, with duplicate delivery, same-day permission, worklist
+exclusion, denial of both channels and later phone-only restoration. The full
+PostgreSQL verification passed 36 tests, including the populated upgrade.

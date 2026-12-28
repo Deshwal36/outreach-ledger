@@ -55,7 +55,7 @@ Totals moved from 112 to 113 members, 174 to 173 gaps, 30 to 32 suppressed
 and 81 to 80 actionable. Claims stayed at eight. One eligible member had zero
 gaps. Replay added nothing. The Stage 2 examples and original counts below
 describe the starting state. For this branch, run `./mvnw -B -ntp verify`
-for 35 tests including a populated V5 upgrade. The flag was tested against
+for 36 tests including a populated V5 upgrade. The flag was tested against
 the same populated local database with v1 still accepting replay.
 
 ## Review in two minutes
